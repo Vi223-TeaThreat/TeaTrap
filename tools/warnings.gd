@@ -18,10 +18,17 @@ extends SceneTree
 #  Запуск — при ОТКРЫТОМ редакторе с этим проектом:
 #    godot --headless --path E:\vi\pilot --script res://tools/warnings.gd
 #
+#  СВОЙ РЕДАКТОР — НА СВОЁМ ПОРТУ (04.11.2026). Её редактор бывает открыт и держит
+#  6005, а гасить после проверки надо только свой. Поэтому свой поднимают без окна
+#  на другом порту и сюда передают тот же:
+#    godot --headless --editor --lsp-port 6017 --path E:\vi\pilot
+#    godot --headless --path E:\vi\pilot --script res://tools/warnings.gd -- --port=6017
+#  и гасят ПО НОМЕРУ ПРОЦЕССА, а не по имени: по имени гаснет и её.
+#
 #  Пусто — значит, предупреждений нет ни одного.
 # =============================================================================
 
-const PORT: int = 6005
+var PORT: int = 6005
 
 var _peer := StreamPeerTCP.new()
 var _buf := PackedByteArray()
@@ -30,6 +37,9 @@ var _seen := {}
 
 
 func _init() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--port="):
+			PORT = int(a.substr(7))
 	_root = ProjectSettings.globalize_path("res://").rstrip("/")
 	var files := _scripts()
 	if files.is_empty():

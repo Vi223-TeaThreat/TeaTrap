@@ -20,6 +20,7 @@ extends SceneTree
 #          --part=bark --dark=0.1 --warm=0.2   сдвинуть цвет и показать заново
 #          --build                     пересобрать лист по записанным рецептам
 #          --hand                      вернуть рукописный мох из moss_hand.png
+#          --stubs                     положить заглушки из moss_stub.png в лист
 #          --check                     сторожа + сверка с рисовальщиками игры
 #
 #  ЦВЕТ ИДЁТ МИМО СЕТКИ. Девять вариантов — про форму; тон, теплота и светлота
@@ -54,6 +55,8 @@ const COLS: int = Plants.COLS
 
 const ART := "res://art/moss.png"
 const HAND := "res://art/moss_hand.png"
+const STUB := "res://art/stubs/moss_stub.png"
+const HAND_PARTS := ["moss", "leaf"]
 const PREV := "res://art/moss_prev.png"
 const PICK := "res://art/pick.png"
 const AGES := "res://art/pick_ages.png"
@@ -173,6 +176,10 @@ func _init() -> void:
 		return
 	if args.has("hand"):
 		_hand_back()
+		quit()
+		return
+	if args.has("stubs"):
+		_stubs_apply()
 		quit()
 		return
 	if args.has("build"):
@@ -609,6 +616,7 @@ func _take_hand(path: String, part: String) -> void:
 		keep.blit_rect(src, box, Vector2i(col * TILE, 0))
 	_save(art, ART)
 	_save(keep, HAND)
+	_clear_stub_cols(cols)
 	var whose: String = "весь лист" if part == "all" else String(PARTS[part]["ru"])
 	print("Взято от руки: «", whose, "», столбцов ", cols.size(),
 		" — легли в art/moss.png и заморожены в art/moss_hand.png")
@@ -669,6 +677,7 @@ func _build(rec: Dictionary, hand: Image) -> Image:
 	for c in range(POPPY_LEAF_COL, COLS):
 		img.blit_rect(stock, Rect2i(c * TILE, 0, TILE, TILE * STAGES),
 			Vector2i(c * TILE, 0))
+	_lay_stubs(img, _stub_from_file())
 	return img
 
 
@@ -709,6 +718,118 @@ func _hand_back() -> void:
 	var img := _build(rec, hand)
 	_save(img, ART)
 	print("Рукописный мох вернулся на первые четыре столбца")
+
+
+# =============================================================================
+#  ЗАГЛУШКИ  (`--stubs`)
+# =============================================================================
+
+func _stub_from_file() -> Image:
+	var g := ProjectSettings.globalize_path(STUB)
+	if not FileAccess.file_exists(g):
+		return null
+	var img := Image.load_from_file(g)
+	if img == null or img.get_width() != TILE * COLS or img.get_height() != TILE * STAGES:
+		return null
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	return img
+
+
+func _stub_cols(stub: Image) -> Array:
+	var out: Array = []
+	if stub == null:
+		return out
+	var hand: Array = []
+	for pn in HAND_PARTS:
+		hand.append_array(PARTS[pn]["cols"])
+	for col in range(KINDS, COLS):
+		if hand.has(col):
+			continue
+		var seen := false
+		for y in range(TILE * STAGES):
+			for x in range(TILE):
+				if stub.get_pixel(col * TILE + x, y).a > 0.02:
+					seen = true
+					break
+			if seen:
+				break
+		if seen:
+			out.append(col)
+	return out
+
+
+func _lay_stubs(img: Image, stub: Image) -> Array:
+	var cols := _stub_cols(stub)
+	for c in cols:
+		var col: int = int(c)
+		img.blit_rect(stub, Rect2i(col * TILE, 0, TILE, TILE * STAGES),
+			Vector2i(col * TILE, 0))
+	return cols
+
+
+func _stubs_apply() -> void:
+	var stub := _stub_from_file()
+	if stub == null:
+		print("Заглушек нет: ", STUB, " отсутствует или не ", TILE * COLS, "×",
+			TILE * STAGES)
+		return
+	var plants := Plants.new()
+	var img: Image = plants._blade_texture().get_image()
+	plants.free()
+	if img.is_compressed():
+		img.decompress()
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	var cols := _lay_stubs(img, stub)
+	var solid_of := {}
+	for pn in PARTS:
+		for c in PARTS[pn]["cols"]:
+			solid_of[int(c)] = bool(PARTS[pn]["solid"])
+	var soft := 0
+	for c in cols:
+		var col: int = int(c)
+		for y in range(TILE * STAGES):
+			for x in range(TILE):
+				var a: float = img.get_pixel(col * TILE + x, y).a
+				if bool(solid_of[col]):
+					if a < 1.0:
+						soft += 1
+				elif a > 0.02 and a < 0.98:
+					soft += 1
+	var shown: Array = []
+	for c in cols:
+		shown.append(int(c) + 1)
+	print("Заглушки в столбцах ", shown, "; дыр и полупрозрачных точек — ", soft)
+	var bad: int = soft + _guards(img)
+	if bad > 0:
+		print("ЛИСТ НЕ ЗАПИСАН: нарушений ", bad)
+		return
+	var g := ProjectSettings.globalize_path(ART)
+	if FileAccess.file_exists(g):
+		var was := Image.load_from_file(g)
+		if was != null:
+			_save(was, PREV)
+	_save(img, ART)
+	print("Заглушки легли в art/moss.png (", img.get_width(), "×", img.get_height(),
+		"); прежний лист — art/moss_prev.png, один шаг отмены")
+
+
+func _clear_stub_cols(cols: Array) -> void:
+	var stub := _stub_from_file()
+	if stub == null:
+		return
+	var gone: Array = []
+	for c in cols:
+		var col: int = int(c)
+		if col < KINDS or not _stub_cols(stub).has(col):
+			continue
+		stub.fill_rect(Rect2i(col * TILE, 0, TILE, TILE * STAGES), Color(0, 0, 0, 0))
+		gone.append(col + 1)
+	if gone.is_empty():
+		return
+	_save(stub, STUB)
+	print("Заглушки столбцов ", gone, " стёрты: их место занял рисунок от руки")
 
 
 # =============================================================================

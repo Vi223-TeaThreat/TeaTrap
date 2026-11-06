@@ -715,6 +715,7 @@ func setup(main_ref: Node3D) -> void:
 	_blade_mat.shader = load("res://Blades.gdshader")
 	var sheet: Texture2D = _blade_texture()
 	_measure_petal_tone(sheet)
+	_measure_bark_tone(sheet)
 	_blade_mat.set_shader_parameter("blades", sheet)
 	_blade_mat.set_shader_parameter("bumps", _make_bumps(sheet))
 	_blade_mat.set_shader_parameter("state_ease", STATE_EASE)
@@ -930,6 +931,44 @@ func _measure_petal_tone(sheet: Texture2D) -> void:
 			seen += 1
 	if seen > 0:
 		petal_tone = sum / float(seen)
+
+
+# СКОЛЬКО ГАСИТ КОРА ТО, ЧТО КРАСИТСЯ ОДНОЙ ЕЁ ТОЧКОЙ. Трубки и шары, а с ними
+# стебельки маха, берут середину клетки коры (развёртка 0.5), а та серая, и краска с вершин
+# темнеет. Маху цвета его карточки нужны такими, какие записаны, — делим на эту
+# долю (`_toned`). Считается по готовому листу, как и доля лепестка.
+var _bark_lin: float = 1.0
+
+func _measure_bark_tone(sheet: Texture2D) -> void:
+	var img: Image = sheet.get_image()
+	if img == null:
+		return
+	if img.is_compressed():
+		img.decompress()
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	var sum := 0.0
+	var seen := 0
+	@warning_ignore("integer_division")
+	var mid: int = TILE / 2
+	for y in range(mid - 1, mid + 1):
+		for x in range(BARK_COL * TILE + mid - 1, BARK_COL * TILE + mid + 1):
+			var px: Color = img.get_pixel(x, y).srgb_to_linear()
+			sum += (px.r + px.g + px.b) / 3.0
+			seen += 1
+	if seen > 0:
+		_bark_lin = maxf(sum / float(seen), 0.05)
+
+
+# Цвет карточки — в краску вершины, с поправкой на кору (см. `_bark_lin`).
+func _toned(c: Color) -> Color:
+	var lin: Color = c.srgb_to_linear()
+	return Color(lin.r / _bark_lin, lin.g / _bark_lin, lin.b / _bark_lin, 1.0)
+
+
+# То же, но для тех сборщиков, что сами переводят краску в линейную (`_emit_twig`).
+func _toned_srgb(c: Color) -> Color:
+	return _toned(c).linear_to_srgb()
 
 
 func _blade_texture() -> Texture2D:
@@ -3711,6 +3750,10 @@ func _emit_poppy_stem(st: SurfaceTool, p: Dictionary, def: Dictionary,
 	# КРАПИНКИ — ГУЩЕ НА МОЛОДЫХ ПОБЕГАХ (её порядок 09.09.2026). Разбор — у
 	# `_emit_stem_specks`.
 	_emit_stem_specks(st, def, path, r_foot, r_head, gen, stem_at, stage)
+	if tri_probe_on:
+		_tri_count("стебель", func(t): _emit_tube(t, path, r_foot, r_head, side, stem_at, stage))
+		_tri_count("крапинки", func(t): _emit_stem_specks(t, def, path, r_foot, r_head,
+			gen, stem_at, stage))
 
 	# =========================================================================
 	#  ЛИСТЬЯ — НА НИЖНЕЙ ТРЕТИ
@@ -3796,6 +3839,13 @@ func _emit_poppy_stem(st: SurfaceTool, p: Dictionary, def: Dictionary,
 		float(def.get("stalk_thin", 0.0010)) * mgrow)
 	_emit_boards(st, plan, POPPY_LEAF_COL, p, def["color"],
 		float(def.get("leaf_bow", 0.26)), float(def.get("leaf_sag", 0.30)))
+	if tri_probe_on:
+		_tri_count("черешки", func(t): _emit_stalks(t, plan, p, def,
+			float(def.get("stalk_thick", 0.0016)) * mgrow,
+			float(def.get("stalk_thin", 0.0010)) * mgrow))
+		_tri_count("листья", func(t): _emit_boards(t, plan, POPPY_LEAF_COL, p, def["color"],
+			float(def.get("leaf_bow", 0.26)), float(def.get("leaf_sag", 0.30))))
+	var probe_v0: int = _mod_v.size()
 
 	# =========================================================================
 	#  ГОЛОВКА
@@ -3874,6 +3924,51 @@ func _emit_poppy_stem(st: SurfaceTool, p: Dictionary, def: Dictionary,
 		_emit_poppy_flower(st, p, def, top, tip_dir, f_side, f_fore, salt,
 			bulk * float(plan_of.get("flower_k", 1.0)),
 			float(plan_of.get("head_m", mine)), open_at, shade, stage, blocks, s)
+		if tri_probe_on:
+			@warning_ignore("integer_division")
+			_tri_count("заготовки цветка (тычинки, сердцевина)", Callable(),
+				(_mod_v.size() - probe_v0) / 3)
+			var keep: Array = [_mod_v.size(), _mod_n.size(), _mod_col.size(),
+				_mod_uv2.size(), _mod_runs.size(),
+				int(_mod_runs[-1][0]) if not _mod_runs.is_empty() else 0]
+			_tri_count("цветок (лепестки и прочее)", func(t): _emit_poppy_flower(t, p, def,
+				top, tip_dir, f_side, f_fore, salt, bulk * float(plan_of.get("flower_k", 1.0)),
+				float(plan_of.get("head_m", mine)), open_at, shade, stage, blocks, s))
+			_mod_v.resize(keep[0])
+			_mod_n.resize(keep[1])
+			_mod_col.resize(keep[2])
+			_mod_uv2.resize(keep[3])
+			_mod_runs.resize(keep[4])
+			if not _mod_runs.is_empty():
+				_mod_runs[-1][0] = keep[5]
+	if tri_probe_on and is_bud:
+		_tri_count("бутон", func(t): _emit_poppy_bud(t, def, top, tip_dir, side, bulk,
+			mgrow, float(plan_of.get("head_m", mine)), salt, shade, stage, stem_c))
+	elif tri_probe_on and is_pod:
+		_tri_count("коробочка", Callable(), int(def.get("pod_sides", 8))
+			* int(def.get("pod_rings", 5)) * 2)
+
+
+# СКОЛЬКО ТРЕУГОЛЬНИКОВ У КАЖДОЙ ЧАСТИ КУСТА — только для стенда мака
+# (`--poppybench`, 05.11.2026): прежде чем упрощать дальние кусты, знать, что в них
+# дорого. Часть собирается второй раз во временный меш и считается; в настоящий
+# меш она уже легла.
+var tri_probe_on: bool = false
+var tri_probe: Dictionary = {}
+
+func _tri_count(key: String, emit: Callable, known: int = -1) -> void:
+	var got: int = known
+	if emit.is_valid():
+		var tmp := SurfaceTool.new()
+		tmp.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for ch in range(3):
+			tmp.set_custom_format(ch, SurfaceTool.CUSTOM_RGBA_FLOAT)
+		emit.call(tmp)
+		var a: Array = tmp.commit_to_arrays()
+		var v = a[Mesh.ARRAY_VERTEX]
+		@warning_ignore("integer_division")
+		got = (v as PackedVector3Array).size() / 3 if v != null else 0
+	tri_probe[key] = int(tri_probe.get(key, 0)) + maxi(got, 0)
 
 
 # ЦВЕТОК МАКА: два ряда лепестков, тёмное тело в середине и бублик тычинок.
@@ -4043,6 +4138,12 @@ func _mod_put(tpl: Array, at: Vector3, frame: Basis, size: float, tint: Color,
 	uv2s.resize(n)
 	uv2s.fill(Vector2(float(BARK_COL) / float(COLS), float(stage) / float(STAGES)))
 	_mod_uv2.append_array(uv2s)
+	_mod_run(n)
+
+
+# Разметка догона — отрезками подряд: у копий одного растения она одна, и отрезок
+# просто удлиняется.
+func _mod_run(n: int) -> void:
 	if not _mod_runs.is_empty():
 		var last: Array = _mod_runs[-1]
 		if last[1] == _mod_k0 and last[2] == _mod_k1 and last[3] == _mod_k2:
@@ -5402,7 +5503,7 @@ func _process(delta: float) -> void:
 	# ПЕРЕСБОРКА — ПОСЛЕ РОСТА И С ЗАПАСОМ НА КАДР (см. `_drain`). Идёт она и при
 	# остановленном времени: помеченное могло остаться от снесённого растения или
 	# от правки земли, и висеть непересобранным ему нельзя.
-	_drain(REBUILD_MS)
+	_drain(_rebuild_budget())
 
 
 # =============================================================================
@@ -6118,7 +6219,7 @@ func _link_near(pid: int) -> void:
 		return
 	var pos: Vector3 = p["pos"]
 	# Дальше двух взрослых радиусов купола не встретятся никогда.
-	var far: float = _patch_span(1.0, BULK_MAX) * 2.0
+	var far: float = _patch_span(1.0, BULK_MAX, _wide_id(String(p["id"]))) * 2.0
 	var node: Vector3i = main.grid.node_of(int(p["cell"]))
 	var list: Array = []
 	for dx in range(-1, 2):
@@ -6170,7 +6271,7 @@ func _crowded(pos: Vector3, bulk: float, id: String = "") -> bool:
 	# кочки нет вовсе — у него розетка листьев, и она шире того, что намерил бы
 	# купол его зрелости. Без прибавки всходы садились бы друг другу в розетку, и
 	# самосев вышел бы ковром, а не куртиной с просветами.
-	var mine: float = _patch_span(1.0, bulk) * float(def.get("room_k", 1.0))
+	var mine: float = _patch_span(1.0, bulk) * float(def.get("room_k", 1.0)) * _wide_id(id)
 	var node: Vector3i = main.grid.node_of(home)
 	# ВЗРОСЛЫЙ РАДИУС СОСЕДА — ТА ЖЕ ФОРМУЛА, ЧТО В `_patch_span`, разложенная на
 	# общую часть и его размер. Эта проверка идёт по сотне соседей на каждый
@@ -6203,10 +6304,10 @@ func _crowded(pos: Vector3, bulk: float, id: String = "") -> bool:
 					var room: float
 					if id == "" or qid == id:
 						room = SIT_APART * (mine
-							+ adult * float(q["bulk"]) * adult_k * _room_k(qid)) * jit
+							+ adult * float(q["bulk"]) * adult_k * _room_k(qid) * _wide_id(qid)) * jit
 					elif parents.has(qid):
 						room = SIT_APART * (mine
-							+ adult * float(q["bulk"]) * adult_k * _room_k(qid)) * jit * mix
+							+ adult * float(q["bulk"]) * adult_k * _room_k(qid) * _wide_id(qid)) * jit * mix
 					else:
 						room = _apart_x(me, _space_of(PlantsData.ITEMS[qid],
 							float(q["bulk"]), q.has("bush"))) * (1.0 + (jit - 1.0) * 0.5)
@@ -6255,7 +6356,7 @@ func _space_of(def: Dictionary, bulk: float, bush: bool) -> Vector3:
 	if _is_stem(def):
 		var r: float = float(def.get("stem_thick", 0.01))
 		return Vector3(r, r, 0.0)
-	var body: float = _patch_span(1.0, bulk)
+	var body: float = _patch_span(1.0, bulk, float(def.get("tuft_wide", 1.0)))
 	return Vector3(body, body, 0.0)
 
 
@@ -6320,6 +6421,19 @@ func _room_k(id: String) -> float:
 	if got == null:
 		got = float(PlantsData.ITEMS.get(id, {}).get("room_k", 1.0))
 		_room_k_of[id] = got
+	return got
+
+
+# ВО СКОЛЬКО РАЗ КОЧКА ВИДА ШИРЕ МХОВОЙ (`tuft_wide`, у маха 1.8). Множитель
+# ложится последним во всех мерках ширины купола — у видов без поля это умножение
+# на единицу, и числа их выходят те же до знака.
+var _wide_of: Dictionary = {}
+
+func _wide_id(id: String) -> float:
+	var got = _wide_of.get(id)
+	if got == null:
+		got = float(PlantsData.ITEMS.get(id, {}).get("tuft_wide", 1.0))
+		_wide_of[id] = got
 	return got
 
 
@@ -6394,7 +6508,7 @@ func _meet_ripe(p: Dictionary, rule: Dictionary) -> bool:
 func _meet_reach(p: Dictionary) -> float:
 	if _is_stem(PlantsData.ITEMS[String(p["id"])]):
 		return 0.0
-	return _patch_span(float(p["m"]), float(p["bulk"]))
+	return _patch_span(float(p["m"]), float(p["bulk"]), _wide_id(String(p["id"])))
 
 
 # Есть ли поблизости тот, с кем встреча считается. Смотрим свою ячейку и соседей
@@ -6446,6 +6560,11 @@ func _meet_born(a: Dictionary, b: Dictionary, rule: Dictionary) -> bool:
 	# него размер пойдёт убывать к краю, как у всякого посаженного.
 	var bulk: float = _rng.randf_range(0.9, BULK_MAX - 0.15)
 	if _crowded(Vector3(spot["pos"]), bulk, born):
+		return false
+	# УСЛОВИЕ МЕСТА — ПОСЛЕДНИМ: оно одно здесь щупает землю вокруг, и спрашивать
+	# его стоит лишь тогда, когда всё прочее уже позволило.
+	if rule.has("open") and not open_spot(spot, float(rule["open"])):
+		_met_shut += 1
 		return false
 	var pid: int = _create(spot, born, float(rule.get("born_at", 0.05)), bulk)
 	if pid < 0:
@@ -6569,6 +6688,70 @@ func _bloom_near(at: Vector3, gap: float) -> bool:
 # Встречи: касаний, рождений и сорвавшихся попыток. Только для проверок.
 func meet_stats() -> Vector3i:
 	return Vector3i(_met_touch, _met_born, _met_deny)
+
+
+# ОТКРЫТОЕ ЛИ МЕСТО — условие рождения маха (её выбор 16.10.2026: «мох и мак,
+# сошедшиеся в тени или складке, маха не дадут»). Две мерки, и нужны обе.
+#
+# ТЕНЬ (`_shade`) — та же, что правит ростом: складка у самой земли и крутизна.
+# Широкую ложбину она открытой и считает: дно у неё ровное, а складка мерится на
+# шаге решётки. Замер «Поляны» 16.10.2026: мох и мак сходились в ложбине в тени
+# 0.00–0.25 — ровно как на поляне.
+#
+# ЗАКРЫТОСТЬ (`shut_at`) — насколько земля вокруг закрывает небо: в восьми
+# сторонах наибольший угол, под которым видна земля на метре, двух и трёх, и
+# среднее по сторонам. На ровной поляне это градус-два, на дне и на стенке
+# ложбины — десятки. Сперва мерилась «низина» (насколько место ниже кольца
+# вокруг), и стенку ложбины она открытой и считала: на ровном склоне кольцо в
+# среднем вровень с серединой. Замер 16.10.2026: неверный ход «Поляны» рожал маха
+# на стенке в 5 посевах из 6.
+const OPEN_RINGS := [1.0, 2.0, 3.0]
+const OPEN_SHUT: float = 10.0
+var _met_shut: int = 0
+var _shut_memo: Dictionary = {}
+
+
+func open_spot(spot: Dictionary, shade_max: float) -> bool:
+	if _shade({"cell": spot["cell"], "nrm": spot["nrm"]}) > shade_max:
+		return false
+	return shut_at(Vector3(spot["pos"])) <= OPEN_SHUT
+
+
+# Сколько отказано рождений по условию места. Только для проверок.
+func meet_shut() -> int:
+	return _met_shut
+
+
+# НАСКОЛЬКО МЕСТО ЗАКРЫТО ЗЕМЛЁЙ ВОКРУГ, в градусах (см. выше). Где земли нет (за
+# кромкой острова), сторона не в счёт. Земля не меняется, пока её не тронули, —
+# помним по ячейке, а мазок забывает всё (`surface_changed`).
+func shut_at(at: Vector3) -> float:
+	var key: int = main.grid.cell_at(at)
+	var got = _shut_memo.get(key)
+	if got != null:
+		return float(got)
+	var sum := 0.0
+	var sides := 0
+	for i in range(8):
+		var a: float = TAU * float(i) / 8.0
+		var best := 0.0
+		var any := false
+		for r in OPEN_RINGS:
+			var x: float = at.x + cos(a) * float(r)
+			var z: float = at.z + sin(a) * float(r)
+			var g: Vector3 = main._ground_at(x, z, at.y - 3.0, at.y + 3.0)
+			if g == Vector3.ZERO:
+				continue
+			var s: Dictionary = main.grid.calm_surface_near(Vector3(x, g.y + 0.3, z))
+			var y: float = float(Vector3(s["pos"]).y) if not s.is_empty() else g.y
+			best = maxf(best, atan2(y - at.y, float(r)))
+			any = true
+		if any:
+			sum += best
+			sides += 1
+	var shut: float = rad_to_deg(sum / float(sides)) if sides >= 4 else 0.0
+	_shut_memo[key] = shut
+	return shut
 
 
 # =============================================================================
@@ -9352,6 +9535,7 @@ func import_garden(d: Dictionary) -> void:
 
 func surface_changed(cells: Array = []) -> void:
 	beat_settle()
+	_shut_memo.clear()
 	var suspect: Dictionary = {}
 	if cells.is_empty():
 		for pid in patches:
@@ -9482,6 +9666,33 @@ func surface_changed(cells: Array = []) -> void:
 # если он вырастет за запас — резать надо будет уже куски, а не время. Число это
 # печатает самопроверка, чтобы беда не подкралась молча.
 const REBUILD_MS: float = 4.0               # запас на пересборку в кадре
+
+# ЗАПАС — ЕЩЁ И ИЗ ВРЕМЕНИ, КОТОРОЕ ПРОЦЕССОР ВСЁ РАВНО ЖДЁТ ВИДЕОКАРТУ (05.11.2026).
+#
+# Четыре миллисекунды даются НА КАДР, и на быстрой машине это 240 мс пересборки в
+# секунду. У неё ноутбук со встроенной видеокартой: выросшая куртина мака рисуется
+# 57 мс, кадров 17 в секунду — и пересборке доставалось втрое-вчетверо меньше
+# времени в секунду, чем в стенде. Очередь не успевала, мак стоял и потом догонял
+# рывком (её слово 05.11.2026: «растёт рывками, кадр дёргается»). А процессор все
+# эти 57 мс почти не занят: игре нужно 0.3–6 мс, раздаче отрисовки около 3.5.
+#
+# Поэтому, когда видеокарта не успевает в кадр (`main.gpu_ms` дольше 16.7 мс), к
+# запасу прибавляется половина её перебора, но не больше `REBUILD_SPARE_MAX`:
+# процессор тратит то время, что иначе простоял бы, и кадров не убавляется. На
+# машине, где видеокарта успевает, запас прежний до знака; без окна видеокарта не
+# мерится вовсе (ноль), и все стенды считают как прежде. Отключить — `spare_on`.
+const REBUILD_SPARE_MAX: float = 12.0
+const REBUILD_SPARE_SHARE: float = 0.5
+var spare_on: bool = true
+
+
+func _rebuild_budget() -> float:
+	if not spare_on:
+		return REBUILD_MS
+	var gpu: float = float(main.gpu_ms)
+	if gpu <= 16.7:
+		return REBUILD_MS
+	return REBUILD_MS + minf((gpu - 16.7) * REBUILD_SPARE_SHARE, REBUILD_SPARE_MAX)
 
 # ЗАПАС БЕРЁТСЯ В ДОЛГ, А НЕ ПРОПАДАЕТ (04.09.2026).
 #
@@ -10246,6 +10457,7 @@ const BODY_FLAT: float = 1.30
 func _flat_of(m: float) -> float:
 	return lerpf(1.0, 1.0 / BODY_FLAT, clampf(m, 0.0, 1.0))
 
+
 # Какую долю зрелости ворсинка тянется от нуля до полного роста. Отрезки
 # соседних ворсинок НАХЛЁСТЫВАЮТСЯ: чем длиннее отрезок, тем больше их растёт
 # разом и тем меньше каждая прибавляет за ступень. Слишком длинный — и кочка
@@ -10334,7 +10546,8 @@ func _neighbours(p: Dictionary, centre: Vector3, up: Vector3, span: float) -> Ar
 		var q: Dictionary = patches[nb]
 		if is_dead(q) or is_dead(p):
 			continue
-		var qs: float = _patch_span(float(q["m"]), float(q["bulk"]) * _size_k(q))
+		var qs: float = _patch_span(float(q["m"]), float(q["bulk"]) * _size_k(q),
+			_wide_id(String(q["id"])))
 		var off: Vector3 = Vector3(q["pos"]) - centre
 		var flat: Vector3 = off - up * off.dot(up)
 		var side_len: float = flat.length()
@@ -10440,7 +10653,7 @@ func merge_stats() -> Vector2:
 		var body: Dictionary = p["body"]
 		var centre: Vector3 = p["pos"]
 		var up: Vector3 = body["up"]
-		var span: float = _patch_span(float(p["m"]), float(p["bulk"]))
+		var span: float = _patch_span(float(p["m"]), float(p["bulk"]), _wide_id(String(p["id"])))
 		var high: float = span * BODY_RISE * float(body["rise"]) \
 			* _flat_of(float(p["m"]))
 		var kin: Array = _neighbours(p, centre, up, span)
@@ -10475,10 +10688,10 @@ func merge_stats() -> Vector2:
 
 # РАДИУС КОЧКИ на этой зрелости. Спрашивают двое: своя отрисовка и слияние —
 # соседу надо знать, докуда дотянулся чужой купол.
-func _patch_span(m: float, bulk: float) -> float:
+func _patch_span(m: float, bulk: float, wide: float = 1.0) -> float:
 	var stage_no: float = clampf(m * float(STAGES) + 0.5, 1.0, float(STAGES))
 	return main.CELL_SPACING * ADULT_SIZE * BODY_WIDE * bulk \
-		* lerpf(PATCH_YOUNG, PATCH_OLD, (stage_no - 1.0) / float(STAGES - 1))
+		* lerpf(PATCH_YOUNG, PATCH_OLD, (stage_no - 1.0) / float(STAGES - 1)) * wide
 
 
 # Размер отростка. Родительский, чуть убавленный и сбитый разбросом — см.
@@ -10566,7 +10779,8 @@ func _make_cushion(spot: Dictionary, def: Dictionary, salt: int,
 	# вырождается в лезвие.
 	var creep: float = 1.0
 
-	var reach: float = main.CELL_SPACING * ADULT_SIZE * BODY_WIDE * PATCH_OLD * bulk
+	var reach: float = main.CELL_SPACING * ADULT_SIZE * BODY_WIDE * PATCH_OLD * bulk \
+		* float(def.get("tuft_wide", 1.0))
 	var rings: int = RING_AT.size()
 	var rim: Array = []
 	var holds := 0
@@ -13495,7 +13709,7 @@ func tuft_span_at(p: Dictionary, m: float) -> float:
 	var wide_at: float = lerpf(PATCH_YOUNG, PATCH_OLD,
 		(stage_no - 1.0) / float(STAGES - 1))
 	return main.CELL_SPACING * ADULT_SIZE * BODY_WIDE * wide_at * float(p["bulk"]) \
-		* _size_k(p)
+		* _size_k(p) * _wide_id(String(p["id"]))
 
 
 func _emit_tuft(st: SurfaceTool, p: Dictionary, slice_i: int = 0,
@@ -13595,6 +13809,13 @@ func _emit_tuft(st: SurfaceTool, p: Dictionary, slice_i: int = 0,
 			rim_lump.append(float(rim[s]["lump"][r]))
 	var kin_n: int = kin_t.size()
 	var kin_p := PackedVector3Array(kin_t)
+	# У МАХА ТЕЛА НЕТ: стебельки стоят прямо на земле (тёмная гуща под ними на кадре
+	# читалась угловатыми плитами). Поле тела он всё же знает — по нему стебельки
+	# решают, докуда тянуться (`_emit_sedum`).
+	if def.has("sedum"):
+		_emit_sedum(st, p, def, centre, up, span, high, k, cut, rim_mid, rim_off,
+			kin_p, kin_r, kin_top, kin_weld, blend)
+		return true
 	var pts := PackedVector3Array()
 	pts.resize(rings * SECTORS)
 	for r in range(rings):
@@ -13790,6 +14011,422 @@ func _emit_tuft(st: SurfaceTool, p: Dictionary, slice_i: int = 0,
 # `body_art` в карточке для того и заведён, чтобы это оставалось данными.
 func _body_col(def: Dictionary) -> int:
 	return LIA_BODY_COL if String(def.get("body_art", "")) == "lia" else BODY_COL
+
+
+# =============================================================================
+#  МАХ — КОЧКА ИЗ СОЧНЫХ СТЕБЕЛЬКОВ, КАК У ОЧИТКА
+# =============================================================================
+#
+# Её слово 16.10.2026 и ответы опросом — README, «Мах — гибрид мха и мака».
+# Растёт мах мохом целиком: кочка, отросток, слияние в ковёр. Своё у него то, что
+# стоит над телом кочки, — стебельки, выходящие из земли по одному, и коробочки.
+#
+# СТЕБЕЛЁК — КОПИЯ ЗАГОТОВКИ, а не трубка, собранная на месте. Кочка их несёт
+# десятки, кочек в ковре сотни, и сборка каждой вершины из кода съела бы кадр.
+# Заготовка одна на разновидность и на долю красноты: единичной длины, единичного
+# радиуса, кольца поперёк её оси. Копия растягивается по длине и по толщине
+# порознь, и нормали при этом остаются верными (`_mod_put_paint`): кольца у
+# заготовки горизонтальны, а нормаль считается по самой поверхности.
+#
+# КРАСНОТА — ДОЛЕЙ ДЛИНЫ, от кончика (`red_reach` при полной зрелости стебелька);
+# заготовок на неё `SEDUM_REDS` + 1, и стебелёк переходит к следующей на показе.
+const SEDUM_SIDES: int = 4
+const SEDUM_KINDS: int = 6
+const SEDUM_REDS: int = 6
+const SEDUM_TIP: float = 0.05               # доля длины на скруглённый кончик
+const SEDUM_SINK: float = 1.6               # насколько корень утоплен в землю, в радиусах
+const SEDUM_POD_RIPE: int = 3               # заготовок коробочки по зрелости
+
+# ЗАМЕР СОБРАННОГО — только для стендов: включается снаружи, счёт копится по
+# каждой сборке кочки маха.
+var sedum_probe: bool = false
+var sedum_tufts: int = 0
+var sedum_stems: int = 0
+var sedum_twigs: int = 0
+var sedum_pods: int = 0
+var sedum_tris: int = 0
+var sedum_tall_sum: float = 0.0
+var sedum_tall_top: float = 0.0
+var sedum_red_sum: float = 0.0
+
+
+# ПЛОЩАДЬ КОВРА ВИДА, м²: клетки по 5 см, накрытые хоть одной его кочкой в её
+# нынешнюю ширину. Только для стендов — «расползается примерно как мох» мерится
+# площадью, а не числом кочек: у маха кочка вчетверо больше мховой.
+func carpet_area(kind: String) -> float:
+	var cells: Dictionary = {}
+	var step: float = 0.05
+	for pid in patches:
+		var p: Dictionary = patches[pid]
+		if String(p["id"]) != kind or _is_stem(PlantsData.ITEMS[kind]):
+			continue
+		var span: float = tuft_span(p)
+		var at: Vector3 = p["pos"]
+		var n: int = int(ceil(span / step))
+		for ix in range(-n, n + 1):
+			for iz in range(-n, n + 1):
+				if Vector2(float(ix), float(iz)).length() * step > span:
+					continue
+				cells[Vector2i(int(floor(at.x / step)) + ix, int(floor(at.z / step)) + iz)] = true
+	return float(cells.size()) * step * step
+
+
+func sedum_probe_reset() -> void:
+	sedum_tufts = 0
+	sedum_stems = 0
+	sedum_twigs = 0
+	sedum_pods = 0
+	sedum_tris = 0
+	sedum_tall_sum = 0.0
+	sedum_tall_top = 0.0
+	sedum_red_sum = 0.0
+
+
+# ЗАГОТОВКА С КРАСКОЙ НА ВЕРШИНАХ — как `_tpl_get`, только помнит и цвет: у
+# стебелька он идёт от сизо-зелёного к коралловому вдоль длины.
+func _tpl_paint(key: String, build: Callable) -> Array:
+	var got = _tpl.get(key)
+	if got == null:
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		build.call(st)
+		var arrays: Array = st.commit_to_arrays()
+		var v = arrays[Mesh.ARRAY_VERTEX]
+		var n = arrays[Mesh.ARRAY_NORMAL]
+		var c = arrays[Mesh.ARRAY_COLOR]
+		got = [v if v != null else PackedVector3Array(),
+			n if n != null else PackedVector3Array(),
+			c if c != null else PackedColorArray()]
+		_tpl[key] = got
+	return got
+
+
+# КОПИЯ С КРАСКОЙ ЗАГОТОВКИ. `frame` ставит её на место (может тянуть оси
+# по-разному), `turn` — то же для нормалей: обратная к `frame` и
+# транспонированная, у рамы «поворот × растяжка» это поворот × обратная
+# растяжка. Длину нормали правит шейдер.
+func _mod_put_paint(tpl: Array, at: Vector3, frame: Basis, turn: Basis) -> void:
+	var v: PackedVector3Array = tpl[0]
+	var n: int = v.size()
+	if n == 0:
+		return
+	_mod_v.append_array(Transform3D(frame, at) * v)
+	_mod_n.append_array(Transform3D(turn, Vector3.ZERO) * PackedVector3Array(tpl[1]))
+	_mod_col.append_array(tpl[2])
+	var uv2s := PackedVector2Array()
+	uv2s.resize(n)
+	uv2s.fill(Vector2(float(BARK_COL) / float(COLS), 0.0))
+	_mod_uv2.append_array(uv2s)
+	if sedum_probe:
+		@warning_ignore("integer_division")
+		sedum_tris += n / 3
+	_mod_run(n)
+
+
+func _tpl_sedum_stem(def: Dictionary, kind: int, red: int) -> Array:
+	return _tpl_paint("sedum/%s/%d/%d" % [String(def["name"]), kind, red],
+		_tpl_build_sedum_stem.bind(def, kind, red))
+
+
+# ЗАГОТОВКА СТЕБЕЛЬКА: по оси Y от 0 до 1, радиус 1. Бусина на каждом изгибе — её
+# слово «6–7 изгибов небольшого размаха» и выбор «с бусинками»: изгиб и бусина
+# стоят на одном кольце, перехват — между ними. Кончик тупой, скруглённый, как у
+# очитка. Кольца горизонтальны, а нормаль — по самой поверхности (производная по
+# кругу × производная вдоль), поэтому копия с любой растяжкой освещена верно.
+func _tpl_build_sedum_stem(st: SurfaceTool, def: Dictionary, kind: int, red: int) -> void:
+	var bend_opts: Array = def.get("stem_bends", [6, 7])
+	var beads: int = maxi(2, int(bend_opts[kind % bend_opts.size()]))
+	var swell: float = float(def.get("bead_swell", 0.35))
+	var amp: float = float(def.get("bend_amp", 0.8))
+	var reach: float = float(def.get("red_reach", 0.5)) * float(red) / float(SEDUM_REDS)
+	var tone: float = 0.94 + 0.12 * _hash01(kind * 7919 + 31)
+	var green: Color = Color(def["stem_color"]) * tone
+	green.a = 1.0
+	var coral: Color = Color(def["tip_color"]) * (0.96 + 0.08 * _hash01(kind * 1777 + 7))
+	coral.a = 1.0
+	var ph: float = PI * float(kind % 2)
+	var ph2: float = TAU * _hash01(kind * 613 + 5)
+	var body_top: float = 1.0 - SEDUM_TIP
+	var ts := PackedFloat32Array([0.0])
+	var rs := PackedFloat32Array([1.0])
+	for b in range(beads):
+		ts.append((float(b) + 0.5) / float(beads) * body_top)
+		rs.append(1.0 + swell)
+		if b < beads - 1:
+			ts.append(float(b + 1) / float(beads) * body_top)
+			rs.append(1.0)
+	ts.append(body_top)
+	rs.append(0.96)
+	ts.append(1.0 - SEDUM_TIP * 0.4)
+	rs.append(0.70)
+	var rows: int = ts.size()
+	var cs := PackedVector3Array()
+	for i in range(rows):
+		var t: float = ts[i]
+		var u: float = clampf(t / body_top, 0.0, 1.0)
+		var a: float = amp * smoothstep(0.0, 0.18, t)
+		cs.append(Vector3(a * sin(PI * float(beads) * u + ph), t,
+			a * 0.35 * sin(PI * float(beads) * 0.5 * u + ph2)))
+	var cols: int = SEDUM_SIDES + 1
+	var pts := PackedVector3Array()
+	var nrms := PackedVector3Array()
+	var paint := PackedColorArray()
+	for i in range(rows):
+		var i0: int = maxi(i - 1, 0)
+		var i1: int = mini(i + 1, rows - 1)
+		var dt: float = maxf(ts[i1] - ts[i0], 0.000001)
+		var dc: Vector3 = (cs[i1] - cs[i0]) / dt
+		var dr: float = (rs[i1] - rs[i0]) / dt
+		# КРАСНЕЕТ ПОСТЕПЕННО, от начала красноты к кончику (её слово «постепенно
+		# краснеющих с половины длины стебля к концу»), а не границей: в начале
+		# красноты стебелёк ещё зелёный, к последней седьмой доле — весь коралловый.
+		var c: Color = green
+		if reach > 0.0:
+			c = green.lerp(coral, smoothstep(1.0 - reach, 1.0 - reach * 0.15, ts[i]))
+		for j in range(cols):
+			var th: float = TAU * float(j) / float(SEDUM_SIDES)
+			var rad := Vector3(cos(th), 0.0, sin(th))
+			pts.append(cs[i] + rad * rs[i])
+			var along: Vector3 = dc + rad * dr
+			nrms.append(along.cross(Vector3(-sin(th), 0.0, cos(th)) * rs[i]).normalized())
+			paint.append(_toned(c))
+	for i in range(rows - 1):
+		for j in range(SEDUM_SIDES):
+			var a: int = i * cols + j
+			for idx in [a, a + 1, a + cols + 1, a, a + cols + 1, a + cols]:
+				st.set_color(paint[idx])
+				st.set_normal(nrms[idx])
+				st.add_vertex(pts[idx])
+	var tip_c: Color = _toned(coral if reach > 0.0 else green.lightened(0.06))
+	var apex := Vector3(cs[rows - 1].x, 1.0, cs[rows - 1].z)
+	var last: int = (rows - 1) * cols
+	for j in range(SEDUM_SIDES):
+		st.set_color(tip_c)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(apex)
+		st.set_color(paint[last + j])
+		st.set_normal(nrms[last + j])
+		st.add_vertex(pts[last + j])
+		st.set_color(paint[last + j + 1])
+		st.set_normal(nrms[last + j + 1])
+		st.add_vertex(pts[last + j + 1])
+
+
+func _tpl_sedum_pod(def: Dictionary, ripe: int) -> Array:
+	return _tpl_paint("sedumpod/%s/%d" % [String(def["name"]), ripe],
+		_tpl_build_sedum_pod.bind(def, ripe))
+
+
+# ЗАГОТОВКА КОРОБОЧКИ — МАКОВОЙ ФОРМЫ (её слово): приплюснутый шар радиуса 1 с
+# серединой в нуле, шейка снизу, на макушке подставка и звёздочка. Молодая
+# зеленее, к зрелости сизеет.
+func _tpl_build_sedum_pod(st: SurfaceTool, def: Dictionary, ripe: int) -> void:
+	var k: float = float(ripe) / float(SEDUM_POD_RIPE - 1)
+	var body_c: Color = Color(def["capsule_young"]).lerp(Color(def["capsule_color"]), k)
+	var crown_c: Color = body_c.darkened(0.15).lerp(Color(def["capsule_crown"]), k)
+	var squash: float = float(def.get("capsule_squash", 0.8))
+	_emit_globe(st, Vector3.ZERO, Vector3.UP, 1.0, squash, _toned_srgb(body_c),
+		Vector3.RIGHT, 0, 8, 5)
+	_emit_twig(st, Vector3.DOWN * (squash * 1.10), Vector3.DOWN * (squash * 0.55),
+		0.26, 0.55, Vector3.RIGHT, _toned_srgb(body_c.darkened(0.12)), 0)
+	var cap: Vector3 = Vector3.UP * (squash * 0.94)
+	var star: Vector3 = cap + Vector3.UP * 0.16
+	_emit_twig(st, cap, star, 0.52, 0.38, Vector3.RIGHT, _toned_srgb(crown_c), 0, 5)
+	for i in range(5):
+		var a: float = TAU * float(i) / 5.0
+		var out := Vector3(cos(a), 0.0, sin(a))
+		_emit_twig(st, star - Vector3.UP * 0.1, star + out * 0.62 + Vector3.UP * 0.02,
+			0.12, 0.05, Vector3.UP, _toned_srgb(crown_c), 0)
+
+
+static func _rim_point(mid: Vector3, off: Vector3, tt: float) -> Vector3:
+	if tt <= MID_RING:
+		return mid * (tt / MID_RING)
+	return mid.lerp(off, (tt - MID_RING) / (1.0 - MID_RING))
+
+
+# ЗЕМЛЯ ПОД КОЧКОЙ МЕЖДУ СЕКТОРАМИ — тем же путём, каким тело идёт от середины к
+# ободу (через прощупанную середину бока), с той же своей областью (`cut`).
+func _sedum_ground(rim_mid: PackedVector3Array, rim_off: PackedVector3Array,
+		cut: PackedFloat32Array, s: int, f: float, t: float, k: float) -> Vector3:
+	var s2: int = (s + 1) % SECTORS
+	return _rim_point(rim_mid[s], rim_off[s], t * k * cut[s]).lerp(
+		_rim_point(rim_mid[s2], rim_off[s2], t * k * cut[s2]), f)
+
+
+# ВЫСОТА ОБЩЕГО ПОЛЯ КОВРА В ЭТОЙ ТОЧКЕ — та же, по которой стоит тело, только без
+# своей бугристости. По ней стебельки и решают, докуда тянуться: между двумя
+# слившимися кочками поле не проседает, и ковёр выходит сплошным.
+func _sedum_field(xt: Vector3, span: float, high: float, kin_p: PackedVector3Array,
+		kin_r: PackedFloat32Array, kin_top: PackedFloat32Array,
+		kin_weld: PackedFloat32Array, blend: float) -> float:
+	var bump: float = high * _profile_fast(xt.length() / maxf(span, 0.00001))
+	var soft: float = maxf(blend, 0.00001)
+	for i in range(kin_p.size()):
+		var d: float = (xt - kin_p[i]).length() / kin_r[i]
+		if d >= 1.0:
+			continue
+		var his: float = kin_top[i] * _profile_fast(d)
+		var hs: float = clampf(0.5 + 0.5 * (bump - his) / soft, 0.0, 1.0)
+		bump = lerpf(bump, lerpf(his, bump, hs) + soft * hs * (1.0 - hs), kin_weld[i])
+	return bump
+
+
+static func _sedum_frame(dir: Vector3, spin: float) -> Array:
+	var x0: Vector3 = dir.cross(Vector3.UP)
+	if x0.length_squared() < 0.0001:
+		x0 = dir.cross(Vector3.RIGHT)
+	x0 = x0.normalized()
+	var x: Vector3 = x0 * cos(spin) + dir.cross(x0) * sin(spin)
+	return [x, x.cross(dir)]
+
+
+func _sedum_put(def: Dictionary, kind: int, red: int, root: Vector3, dir: Vector3,
+		long: float, w: float, spin: float) -> void:
+	var xz: Array = _sedum_frame(dir, spin)
+	var x: Vector3 = xz[0]
+	var z: Vector3 = xz[1]
+	_mod_put_paint(_tpl_sedum_stem(def, kind, red), root,
+		Basis(x * w, dir * long, z * w), Basis(x / w, dir / long, z / w))
+
+
+func _emit_sedum(st: SurfaceTool, p: Dictionary, def: Dictionary, centre: Vector3,
+		up: Vector3, span: float, high: float, k: float, cut: PackedFloat32Array,
+		rim_mid: PackedVector3Array, rim_off: PackedVector3Array,
+		kin_p: PackedVector3Array, kin_r: PackedFloat32Array,
+		kin_top: PackedFloat32Array, kin_weld: PackedFloat32Array,
+		blend: float) -> void:
+	var m: float = float(p["m"])
+	var salt: int = int(p["salt"])
+	var bulk: float = float(p["bulk"])
+	# Копии едут вместе с телом: та же разметка догона, что легла на него.
+	_mod_k0 = _morph_c0
+	_mod_k1 = _morph_c1
+	var side: Vector3 = rim_off[0] - up * rim_off[0].dot(up)
+	if side.length_squared() < 0.00000001:
+		side = up.cross(Vector3.RIGHT)
+	side = side.normalized()
+	if sedum_probe:
+		sedum_tufts += 1
+	# КОВЁР РАСТЁТ И ВВЕРХ: молодая кочка ниже взрослой вдвое. Стебельков больше у
+	# крупной кочки — по её площади.
+	var carpet: float = float(def.get("carpet_high", 0.22)) * sqrt(bulk) * _size_k(p) \
+		* float(p["body"].get("rise", 1.0)) * lerpf(0.5, 1.0, smoothstep(0.0, 0.65, m))
+	var many: int = maxi(1, int(round(float(def.get("stem_many", 12)) * bulk * bulk)))
+	var lean_max: float = deg_to_rad(float(def.get("stem_lean", 45.0)))
+	var thick: float = float(def.get("stem_thick", 0.008)) * pow(bulk, 0.25) * _leaf_k(p)
+	var first: float = float(def.get("stem_first", 0.0))
+	var last: float = float(def.get("stem_last", 0.5))
+	var grow: float = maxf(float(def.get("stem_grow", 0.3)), 0.01)
+	var fork: float = float(def.get("branch_many", 1.0))
+	var turn0: float = _hash01(salt + 311)
+	for i in range(many):
+		# ПО ОДНОМУ, ОТ СЕРЕДИНЫ К КРАЮ: и срок выхода, и место по спирали идут по
+		# номеру стебелька.
+		var birth: float = lerpf(first, last, float(i) / float(maxi(many - 1, 1)))
+		var g: float = smoothstep(birth, birth + grow, m)
+		if g <= 0.0:
+			continue
+		var hs: int = salt + i * 7151
+		var au: float = fposmod(float(i) * 0.6180339 + turn0, 1.0) * float(SECTORS)
+		var s: int = int(au) % SECTORS
+		var reach_t: float = sqrt((float(i) + 0.5) / float(many)) * 0.9
+		var o: Vector3 = _sedum_ground(rim_mid, rim_off, cut, s, au - floor(au), reach_t, k)
+		var xt: Vector3 = o - up * o.dot(up)
+		var e: float = clampf(_sedum_field(xt, span, high, kin_p, kin_r, kin_top,
+			kin_weld, blend) / maxf(high, 0.00001), 0.3, 1.3)
+		var out: Vector3 = xt.normalized() if xt.length_squared() > 0.00000001 else side
+		var az: float = (_hash01(hs + 3) - 0.5) * 1.1
+		out = (out * cos(az) + up.cross(out) * sin(az)).normalized()
+		# КРАЙ ЗАВАЛЕН НАРУЖУ, середина стоит торчком — отсюда округлый силуэт.
+		var lean: float = maxf(0.0, lean_max * pow(reach_t / 0.9, 1.4)
+			+ deg_to_rad(12.0) * (_hash01(hs + 5) - 0.3))
+		var dir: Vector3 = (up * cos(lean) + out * sin(lean)).normalized()
+		var tall: float = carpet * e * (0.82 + 0.3 * _hash01(hs + 7))
+		var full: float = tall / maxf(cos(lean), 0.55)
+		var w: float = thick * (0.5 + 0.5 * g)
+		var long: float = maxf(full * g, w * 2.0)
+		var root: Vector3 = centre + o - up * (w * SEDUM_SINK)
+		var age: float = clampf((m - birth) / maxf(1.0 - birth, 0.01), 0.0, 1.0)
+		var red: int = clampi(int(round(age * float(SEDUM_REDS))), 0, SEDUM_REDS)
+		var kind: int = int(_hash01(hs + 11) * float(SEDUM_KINDS)) % SEDUM_KINDS
+		_sedum_put(def, kind, red, root, dir, long + w * SEDUM_SINK, w,
+			TAU * _hash01(hs + 13))
+		if sedum_probe:
+			sedum_stems += 1
+			sedum_tall_sum += long * dir.dot(up)
+			sedum_tall_top = maxf(sedum_tall_top, long * dir.dot(up))
+			sedum_red_sum += float(red) / float(SEDUM_REDS)
+		# ВЕТВЯТСЯ ПО ДЛИНЕ (её выбор): веточка выходит, когда стебелёк дорос до
+		# половины, вбок от него и наружу, и тянется сама, своей краснотой.
+		var nb: int = mini(int(fork) + (1 if _hash01(hs + 17) < fork - floor(fork) else 0), 2)
+		for j in range(nb):
+			var hb: int = hs + 1009 * (j + 1)
+			var bb: float = birth + grow * (0.55 + 0.3 * float(j))
+			var bg: float = smoothstep(bb, bb + grow * 0.8, m)
+			if bg <= 0.0:
+				continue
+			var base: Vector3 = root + dir * (w * SEDUM_SINK + long * (0.36 + 0.24 * _hash01(hb + 1)))
+			var px: Vector3 = out - dir * out.dot(dir)
+			if px.length_squared() < 0.000001:
+				px = _sedum_frame(dir, 0.0)[0]
+			px = px.normalized()
+			var py: Vector3 = dir.cross(px)
+			var baz: float = (1.0 if j == 0 else -1.0) * (0.5 + 0.9 * _hash01(hb + 2))
+			var bang: float = deg_to_rad(30.0 + 16.0 * _hash01(hb + 3))
+			var bdir: Vector3 = (dir * cos(bang)
+				+ (px * cos(baz) + py * sin(baz)) * sin(bang)).normalized()
+			if bdir.dot(up) < 0.3:
+				bdir = (bdir + up * (0.3 - bdir.dot(up))).normalized()
+			var bw: float = w * 0.8
+			var blong: float = maxf(full * (0.42 + 0.16 * _hash01(hb + 4)) * bg, bw * 2.0)
+			var bage: float = clampf((m - bb) / maxf(1.0 - bb, 0.01), 0.0, 1.0)
+			_sedum_put(def, (kind + 1 + j) % SEDUM_KINDS,
+				clampi(int(round(bage * float(SEDUM_REDS))), 0, SEDUM_REDS),
+				base - bdir * bw, bdir, blong + bw, bw, TAU * _hash01(hb + 5))
+			if sedum_probe:
+				sedum_twigs += 1
+	# КОРОБОЧКИ — КАК У МХА: на своей ножке, с той же ступени, тем же счётом и
+	# кучками (`_spore_count`). Ножка выходит из гущи ковра и поднимает коробочку
+	# над кончиками.
+	var at: float = _spore_at(p, def)
+	if m < at:
+		return
+	var grown: float = pow(clampf((m - at) / maxf(1.0 - at, 0.0001), 0.0, 1.0),
+		float(def.get("spore_slow", 1.9))) * _organ_k(p)
+	if grown <= 0.001:
+		return
+	var many_c: int = _spore_count(p, def)
+	var seta: Color = _toned_srgb(Color(def.get("spore_color", Color(0.46, 0.24, 0.16))))
+	var thin: float = float(def.get("spore_thin", 0.002))
+	var lean_c: float = float(def.get("spore_lean", 0.25))
+	var squash: float = float(def.get("capsule_squash", 0.8))
+	for c in range(many_c):
+		var hc: int = salt + c * 4241 + 77
+		var au: float = _hash01(hc + 1) * float(SECTORS)
+		var s: int = int(au) % SECTORS
+		var reach_t: float = 0.65 * sqrt(_hash01(hc + 2))
+		var o: Vector3 = _sedum_ground(rim_mid, rim_off, cut, s, au - floor(au), reach_t, k)
+		var xt: Vector3 = o - up * o.dot(up)
+		var e: float = clampf(_sedum_field(xt, span, high, kin_p, kin_r, kin_top,
+			kin_weld, blend) / maxf(high, 0.00001), 0.3, 1.3)
+		var out: Vector3 = xt.normalized() if xt.length_squared() > 0.00000001 else side
+		var way: Vector3 = (up + out * (lean_c * _hash01(hc + 3))).normalized()
+		var top_h: float = carpet * e
+		var seat: Vector3 = centre + o + up * (top_h * 0.4)
+		var top: Vector3 = seat + way * (top_h * 0.6 + float(def.get("spore_high", 0.06))
+			* grown * (0.75 + 0.5 * _hash01(hc + 4)))
+		_emit_twig(st, seat, top, thin * 1.25, thin, out, seta, 0)
+		var r: float = float(def.get("capsule_wide", 0.015)) * grown * (0.85 + 0.3 * _hash01(hc + 5))
+		var xz: Array = _sedum_frame(way, TAU * _hash01(hc + 6))
+		var cx: Vector3 = xz[0]
+		var cz: Vector3 = xz[1]
+		_mod_put_paint(_tpl_sedum_pod(def, clampi(int(grown * float(SEDUM_POD_RIPE)), 0,
+				SEDUM_POD_RIPE - 1)), top + way * (r * squash * 0.95),
+			Basis(cx * r, way * r, cz * r), Basis(cx, way, cz))
+		if sedum_probe:
+			sedum_pods += 1
+			sedum_tris += 8
 
 
 # =============================================================================

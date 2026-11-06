@@ -18,6 +18,7 @@ var state: int = IDLE
 var focus: Vector3 = Vector3.ZERO
 var testing: bool = false
 var _touch_start: int = 0
+var _shut_start: int = 0
 var _check_in: float = 0.0
 var _passed: Dictionary = {}
 var _note: String = ""
@@ -45,6 +46,9 @@ func setup(main_ref: Node3D, bench: bool, args: PackedStringArray) -> void:
 		testing = true
 		id = _level_arg(args, "shelf")
 	elif "--islandcheck" in args or "--bakeislands" in args:
+		testing = true
+		id = _level_arg(args, String(LevelsData.LEVELS[0]["id"]))
+	elif "--zoomcheck" in args and not "--free" in args:
 		testing = true
 		id = _level_arg(args, String(LevelsData.LEVELS[0]["id"]))
 	elif not bench:
@@ -130,6 +134,7 @@ func number() -> int:
 func begin() -> void:
 	stock = (level.get("stock", {}) as Dictionary).duplicate()
 	_touch_start = main.plants.meet_stats().x
+	_shut_start = main.plants.meet_shut()
 	var view: Dictionary = level.get("view", {})
 	main.target_pivot = focus + Vector3(0.0, float(view.get("lift", 1.5)), 0.0)
 	main.target_yaw = float(view.get("yaw", main.target_yaw))
@@ -255,8 +260,12 @@ func _lose() -> void:
 	state = LOST
 	var touched: bool = main.plants.meet_stats().x > _touch_start
 	refresh()
-	_talk(level["talk"]["lose_luck" if touched else "lose_apart"],
-		[["заново", restart], ["на свободный остров", leave]])
+	# ПРОИГРЫШ ОБЪЯСНЯЕТСЯ ЧЕСТНО (её решение 09.10.2026): встретились, но место не
+	# то (у маха — тень или низина) — это третья причина, а не невезение.
+	var why: String = "lose_luck" if touched else "lose_apart"
+	if main.plants.meet_shut() > _shut_start and level["talk"].has("lose_place"):
+		why = "lose_place"
+	_talk(level["talk"][why], [["заново", restart], ["на свободный остров", leave]])
 
 
 func _play() -> void:
@@ -268,6 +277,10 @@ func _play() -> void:
 
 func lost_by_luck() -> bool:
 	return state == LOST and main.plants.meet_stats().x > _touch_start
+
+
+func lost_by_place() -> bool:
+	return state == LOST and main.plants.meet_shut() > _shut_start
 
 
 func start_level(id: String) -> void:

@@ -18,6 +18,7 @@ const PlantsData = preload("res://Plants.gd")
 const VersionData = preload("res://Version.gd")
 const WeatherScript = preload("res://Weather.gd")
 const SpaceStoryScript = preload("res://SpaceStory.gd")
+const QualityScript = preload("res://Quality.gd")
 
 # --- Параметры мира ---
 # Радиус острова ОБЫЧНЫЙ; настоящий живёт в `island_radius` и меняется ключом
@@ -150,6 +151,11 @@ var blur_brush: int = 1
 var erase_mode: bool = false
 const FILL_BUDGET: int = 24       # мс на достройку мира за кадр
 var fill_done: float = 0.0        # насколько мир достроен
+# СКОЛЬКО ВИДЕОКАРТА РИСУЕТ КАДР, мс, сглаженно (05.11.2026). Без окна — ноль. По нему
+# растения берут себе на пересборку время, которое процессор иначе простоял бы в
+# ожидании видеокарты (`_rebuild_budget` в `SpacePlants.gd`).
+var gpu_ms: float = 0.0
+var _view_rid: RID
 var plants: Node3D
 var story: Node
 var props: Node3D
@@ -165,6 +171,8 @@ var tool_buttons: Dictionary = {}
 var speed_buttons: Array = []
 var weather_buttons: Array = []
 var hour_slider: HSlider              # час суток: ползунок и подпись рядом с ним
+var quality: Node                     # `Quality.gd`: уровень картинки и самовыбор
+var quality_buttons: Array = []
 var hour_label: Label
 var brush_buttons: Array = []
 var erase_buttons: Array = []
@@ -222,6 +230,9 @@ func _ready() -> void:
 	# Читаем ДО постройки мира: свет по граням запекается в нормали при сборке
 	# куска, после неё его уже не снять.
 	_plain = "--plain" in OS.get_cmdline_user_args()
+	_view_rid = get_viewport().get_viewport_rid()
+	if DisplayServer.get_name() != "headless":
+		RenderingServer.viewport_set_measure_render_time(_view_rid, true)
 	if _plain:
 		SurfaceScript.face_light = 0.0
 
@@ -277,12 +288,17 @@ func _ready() -> void:
 			"--meetbench", "--rockbench", "--scenebench", "--showbench",
 			"--dabbench", "--poppybench", "--printbench", "--towerbench", "--liftcheck",
 			"--weatherbench", "--storybench", "--uicheck", "--statebench", "--audit",
-			"--joinbench", "--islandcheck", "--bakeislands"]:
+			"--joinbench", "--islandcheck", "--bakeislands", "--zoomcheck", "--framebench"]:
 		if key in OS.get_cmdline_user_args():
 			bench = true
 	story = SpaceStoryScript.new()
 	add_child(story)
 	story.setup(self, bench, OS.get_cmdline_user_args())
+	# КАЧЕСТВО КАРТИНКИ (её решение 06.11.2026) — см. `Quality.gd`. Стенды берут
+	# высокое и выбор игрока не читают.
+	quality = QualityScript.new()
+	add_child(quality)
+	quality.setup(self, bench)
 	if story.active():
 		world_seed = story.island_seed()
 	else:
@@ -425,6 +441,16 @@ func _ready() -> void:
 	elif "--uicheck" in args:
 		await _ui_check()
 		get_tree().quit()
+	elif "--zoomcheck" in args:
+		await _fill_world()
+		await _zoom_check()
+		get_tree().quit()
+	elif "--framebench" in args:
+		# Кадр С ОКНОМ: процессор и видеокарта порознь. См. `tools/framebench.gd`.
+		await _fill_world()
+		var bench_node: Node = load("res://tools/framebench.gd").new()
+		add_child(bench_node)
+		bench_node.run(self, args)
 	elif "--storybench" in args:
 		await _fill_world()
 		_story_bench(args)
@@ -445,6 +471,8 @@ func _ready() -> void:
 		get_tree().quit()
 	elif story.active():
 		await _fill_world()
+		if not is_inside_tree():
+			return                     # остров сменили посреди достройки
 		_seed_scene()
 		story.begin()
 	else:
@@ -453,6 +481,8 @@ func _ready() -> void:
 		# бы камень в пустоту.
 		scene_id = _arg_word(args, "--scene", scene_id)
 		await _fill_world()
+		if not is_inside_tree():
+			return                     # остров сменили посреди достройки
 		# СОХРАНЁННЫЙ САД — ВМЕСТО СЦЕНЫ: его поле уже содержит её мазки.
 		# Загружается и пишется он ТОЛЬКО в игровой ветке — стенды и съёмка
 		# идут по нетронутому миру, иначе ни одно записанное число не сравнить.
@@ -1079,6 +1109,9 @@ func _process(delta: float) -> void:
 		# без этой проверки пересчёт полез бы в несуществующую пару.
 		if _gesture_on and _touches.size() >= 2:
 			_gesture_update()
+	var gpu_now: float = RenderingServer.viewport_get_measured_render_time_gpu(_view_rid)
+	if gpu_now > 0.0:
+		gpu_ms = lerpf(gpu_ms, gpu_now, 0.2) if gpu_ms > 0.0 else gpu_now
 	var t: float = 1.0 - exp(-delta * SMOOTH)
 	cur_yaw = lerpf(cur_yaw, target_yaw, t)
 	cur_pitch = lerpf(cur_pitch, target_pitch, t)
@@ -1122,6 +1155,54 @@ func _apply_camera() -> void:
 	# Тени подгоняются под новое место камеры — здесь, а не в `_process`: камеру
 	# двигает и колесо, и рука, и стенды, а сходятся все пути сюда.
 	_fit_shadow()
+
+
+# ПРИБЛИЖАТЬСЯ К ЗЕМЛЕ, А НЕ К ТОЧКЕ В ВОЗДУХЕ (03.11.2026, её слово «сделай так,
+# чтобы можно было проще приближать камеру к поверхности, сейчас она слишком
+# сильно замедляется»). Колесо делит даль до ПОВОРОТНОЙ ТОЧКИ, а точка висит на
+# своей высоте: на острове уровня — в полутора метрах над землёй (`lift` в
+# карточке), на свободном — на нуле мира, как бы ни горбилась земля. Шаг колеса —
+# десятая доля оставшегося, и у самой точки шаги сходили на нет, а до земли
+# камера не доходила вовсе.
+#
+# Поэтому перед приближением точка переезжает на землю посреди экрана — ПО ТОМУ ЖЕ
+# ЛУЧУ ВЗГЛЯДА: на сколько сдвинулась точка, на столько же убавилась даль, и
+# камера остаётся где стояла, кадр не дёргается. Дальше колесо делит путь уже до
+# самой земли. Сдвигаются обе пары, нынешняя и целевая, — иначе сглаживание
+# повело бы камеру от одной к другой.
+#
+# Не переезжает, если луч ушёл в небо или в море (не во что), если земля дальше
+# точки больше чем вполовину (взгляд вдоль горизонта: иначе колесо унесло бы
+# вдаль, а вращение — вокруг точки за сотню метров) и если камера уже у самой
+# земли.
+const ANCHOR_REACH: float = 1.5      # насколько дальше прежней точки земля ещё своя
+const ANCHOR_SPARE: float = 4.0      # ... и запас в метрах на близком плане
+
+func _anchor_to_ground() -> void:
+	if camera == null:
+		return
+	var back: Vector3 = _view_back(target_pitch, target_yaw)
+	var eye: Vector3 = target_pivot + back * target_zoom
+	var reach: float = target_zoom * ANCHOR_REACH + ANCHOR_SPARE
+	var query := PhysicsRayQueryParameters3D.create(eye, eye - back * reach)
+	var result := get_world_3d().direct_space_state.intersect_ray(query)
+	if result.is_empty():
+		return
+	var h: float = eye.distance_to(result.position)
+	if h < ZOOM_NEAR:
+		return
+	var shift: float = target_zoom - h
+	target_pivot += back * shift
+	target_zoom = h
+	cur_pivot += _view_back(cur_pitch, cur_yaw) * shift
+	cur_zoom = maxf(cur_zoom - shift, 0.05)
+
+
+# Куда от поворотной точки отодвинута камера при этом наклоне и повороте: тот же
+# порядок поворотов, что у узла камеры (сперва вокруг вертикали, потом наклон).
+# Смотрит камера в обратную сторону.
+func _view_back(pitch: float, yaw: float) -> Vector3:
+	return Basis.from_euler(Vector3(deg_to_rad(pitch), deg_to_rad(yaw), 0.0)) * Vector3.BACK
 
 
 func _camera_flat_axes() -> Dictionary:
@@ -1212,6 +1293,11 @@ func _touch_chunks(cell: int, dirty: bool = true) -> void:
 # Вырезать многогранник дорого, а при мелкой сетке их тысячи — весь остров
 # сразу не собрать. Но замирать на это время игра не должна: камера ходит,
 # панель отвечает, остров прорастает на глазах от центра к краям.
+#
+# Раз панель отвечает, остров могут сменить посреди достройки — и тогда она
+# бросается (`_frame_alive`). Кто ждал достройку, после неё спрашивает
+# `is_inside_tree()`: ставить сцену и открывать разговор на выброшенном острове
+# некуда.
 func _fill_world() -> void:
 	var started := Time.get_ticks_msec()
 	var order: Array = chunk_list.keys()
@@ -1223,7 +1309,8 @@ func _fill_world() -> void:
 		_rebuild_chunk(order[n])
 		if Time.get_ticks_msec() > budget:
 			fill_done = float(n + 1) / float(order.size())
-			await get_tree().process_frame
+			if not await _frame_alive():
+				return
 			budget = Time.get_ticks_msec() + FILL_BUDGET
 
 	fill_done = 1.0
@@ -1235,6 +1322,20 @@ func _fill_world() -> void:
 		# Рельеф печатаем тут же: голый мир, без обстановки — те же числа, что и в
 		# самопроверке, но за секунды, а не за десять минут.
 		_relief_report()
+
+
+# ДОЖДАТЬСЯ КАДРА, ЕСЛИ ОСТРОВ ЕЩЁ НА ЭКРАНЕ (04.11.2026, её вылет: «попыталась
+# выйти на главный остров и перейти к 3 уровню, но игра вылетела, выдав сотни
+# ошибок в отладчике»). Смена острова перечитывает сцену, и старая выпадает из
+# дерева посреди всего, что ждало кадра: проснувшись, оно спрашивало кадр у
+# пустоты и продолжало строить куски выброшенного острова — ошибка на каждый.
+# Ложь — остров сменили, и ждавший бросает своё дело. Прибор —
+# `tools/switchcheck.gd`.
+func _frame_alive() -> bool:
+	if not is_inside_tree():
+		return false
+	await get_tree().process_frame
+	return is_inside_tree()
 
 
 # Погребена ли ячейка целиком в породе. Проверяем ПО СЕМЕНАМ, без вырезания:
@@ -2159,8 +2260,11 @@ func _fit_menu() -> void:
 		if ui_scale <= 1:
 			break
 		# Контейнеры считают свой размер не сразу — ждём, пока вёрстка осядет.
-		await get_tree().process_frame
-		await get_tree().process_frame
+		# Остров могли сменить, пока ждали (`_frame_alive`), — тогда меню некому.
+		if not await _frame_alive():
+			return
+		if not await _frame_alive():
+			return
 		if gen != _fit_gen:
 			return
 		if toolbar_panel == null:
@@ -2214,6 +2318,7 @@ func _clear_toolbar() -> void:
 	tool_buttons.clear()
 	speed_buttons.clear()
 	weather_buttons.clear()
+	quality_buttons.clear()
 	hour_slider = null
 	hour_label = null
 	brush_buttons.clear()
@@ -2786,6 +2891,24 @@ func _setup_time_panel(layer: CanvasLayer) -> void:
 		weather_row.add_child(wb)
 		weather_buttons.append(wb)
 
+	# КАЧЕСТВО КАРТИНКИ — своей строкой (её решение 06.11.2026, `Quality.gd`).
+	var quality_row := HBoxContainer.new()
+	quality_row.add_theme_constant_override("separation", _chip_gap())
+	column.add_child(quality_row)
+	var quality_title := Label.new()
+	quality_title.text = "качество "
+	quality_title.modulate = Color(1, 1, 1, 0.5)
+	quality_title.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
+	quality_row.add_child(quality_title)
+	for i in range(QualityScript.LEVELS.size()):
+		var qb := _list_button(UI_FONT_SMALL, true)
+		qb.pressed.connect(_set_quality.bind(i))
+		qb.tooltip_text = ["Как задумано: затенение щелей и гладкие края",
+			"Без затенения щелей, края сглаживаются проще — для слабой видеокарты",
+			"Как среднее, и кадр рисуется мельче и растягивается — для самой слабой"][i]
+		quality_row.add_child(qb)
+		quality_buttons.append(qb)
+
 	# ЧАС СУТОК — ПОЛЗУНКОМ (её решение 15.09.2026: «только ползунок»). Солнце
 	# стоит там, куда его поставили, и само не идёт: свет обязан слушаться руки, а
 	# не бежать своим чередом, пока она лепит.
@@ -2881,6 +3004,11 @@ func _set_weather(index: int) -> void:
 	_refresh_toolbar()
 
 
+func _set_quality(index: int) -> void:
+	quality.choose(index)
+	_refresh_toolbar()
+
+
 # Ползунок ведут рукой, и подпись обязана идти за ним кадрами. Всю панель на
 # каждую подвижку не пересобираем — меняется одна строка.
 func _set_hour(at: float) -> void:
@@ -2940,6 +3068,11 @@ func _refresh_toolbar() -> void:
 		var sky_word: String = String(WeatherScript.WEATHERS[i]["label"])
 		weather_buttons[i].text = "[%s]" % sky_word if sky_now else " %s " % sky_word
 		weather_buttons[i].modulate = Color(1, 1, 1, 1.0 if sky_now else 0.5)
+	for i in range(quality_buttons.size()):
+		var q_now: bool = quality != null and quality.level == i
+		var q_word: String = QualityScript.LEVELS[i]["label"]
+		quality_buttons[i].text = "[%s]" % q_word if q_now else " %s " % q_word
+		quality_buttons[i].modulate = Color(1, 1, 1, 1.0 if q_now else 0.5)
 	for i in range(BRUSHES.size()):
 		var picked: bool = brush == int(BRUSHES[i]["width"])
 		brush_buttons[i].text = "[%s]" % BRUSHES[i]["label"] if picked else " %s " % BRUSHES[i]["label"]
@@ -3252,6 +3385,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			# работать одинаково.
 			_hold_start(MOUSE_BUTTON_XBUTTON2, event, true)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
+			_anchor_to_ground()
 			target_zoom = clampf(target_zoom * 0.9, ZOOM_NEAR, ZOOM_FAR)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
 			target_zoom = clampf(target_zoom * 1.1, ZOOM_NEAR, ZOOM_FAR)
@@ -3389,6 +3523,8 @@ func _gesture_begin() -> void:
 	_pinch_mid = (a + b) * 0.5
 	_pinch_turn = (b - a).angle()
 	_gesture_on = true
+	# Щипок приближает тем же законом, что колесо, — к земле посреди экрана.
+	_anchor_to_ground()
 
 
 func _gesture_update() -> void:
@@ -5918,7 +6054,7 @@ func _scene_rocks_classic(rng: RandomNumberGenerator) -> void:
 # 0.5 проходит между ними. По всему острову оно всегда находилось, а в столбце —
 # нет, и остров тогда выходил БЕЗ СКАЛ ВООБЩЕ. Верхняя заполненная ячейка есть
 # в каждом столбце, где есть земля.
-func _ground_at(x: float, z: float, floor_y: float = -0.8) -> Vector3:
+func _ground_at(x: float, z: float, floor_y: float = -0.8, top_y: float = INF) -> Vector3:
 	# `floor_y` — НИЖЕ ЭТОГО ЗЕМЛЮ НЕ БЕРЁМ, и у двух дел оно разное.
 	#
 	# СКАЛЫ стоят на макушке острова: floor_y = 0. Так было всегда, и это не
@@ -5930,7 +6066,10 @@ func _ground_at(x: float, z: float, floor_y: float = -0.8) -> Vector3:
 	# ХОЛМЫ И ЯМЫ, наоборот, идут по ВСЕМУ острову: им скатов бояться нечего, а
 	# на одной макушке они выходят кучей в середине.
 	var step: float = CELL_SPACING
-	var y: float = ISLAND_TOP + HEADROOM
+	# `top_y` — ВЫШЕ ЭТОГО НЕ ИЩЕМ: мерке открытости места (`shut_at` у растений)
+	# земля нужна в паре метров от точки, и спуск с самого верха мира стоил бы
+	# вчетверо дороже.
+	var y: float = minf(ISLAND_TOP + HEADROOM, top_y)
 	while y > ISLAND_BOTTOM - step:
 		var best := INF
 		var at := Vector3.ZERO
@@ -5954,7 +6093,7 @@ func _ground_at(x: float, z: float, floor_y: float = -0.8) -> Vector3:
 	# единого отвесного места. Цену держит запас мазков (`SCENE_DABS`), а не
 	# география.
 	if floor_y > ISLAND_BOTTOM:
-		return _ground_at(x, z, ISLAND_BOTTOM)
+		return _ground_at(x, z, ISLAND_BOTTOM, top_y)
 	return Vector3.ZERO
 
 
@@ -7276,6 +7415,142 @@ func _story_bench(args: PackedStringArray) -> void:
 			"; остров ", verdict, " на ", snappedf(secs, 0.1), "-й секунде")
 
 
+# --- Стенд камеры: приближение к земле (`--zoomcheck`, 03.11.2026) --------------
+# Крутит колесо от вида острова до упора двумя законами — прежним (к поворотной
+# точке, где бы она ни висела) и нынешним (к земле посреди экрана, `_anchor_to_ground`)
+# — и по каждому печатает: за сколько щелчков камера подходит к земле на метр и на
+# полметра, как близко подходит вообще и на какую долю щелчок сокращает путь до
+# земли в начале и в конце (прежде у самой точки эта доля сходила на нет — это и
+# было «слишком сильно замедляется»). Отдельно — что кадр НЕ ДЁРГАЕТСЯ, когда точка
+# переезжает: камера до и после, в покое и посреди сглаживания; и что взгляд в небо
+# и вдоль горизонта точку не трогает. По умолчанию — первый остров уровня, с него
+# открывается игра; `--free` — свободный остров.
+func _zoom_check() -> void:
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	if story.active():
+		story.begin()
+	var start: Array = [target_pivot, target_yaw, target_pitch, target_zoom]
+	_zoom_reset(start)
+	print("Камера: ", ("остров уровня «%s»" % story.level["name"]) if story.active()
+		else "свободный остров")
+	# Откуда приближаемся: вид, каким остров открывается, и два положения, в которые
+	# рука приводит камеру сама, — панорама в сторону (точка остаётся на прежней
+	# высоте, а земля под ней другая) и точка, поднятая Shift-ом.
+	var flat := _camera_flat_axes()
+	var starts: Array = [
+		["вид острова", start],
+		["панорама на 4 м вбок", [Vector3(start[0]) + flat.right * 4.0, start[1], start[2], start[3]]],
+		["панорама на 4 м вперёд", [Vector3(start[0]) + flat.forward * 4.0, start[1], start[2], start[3]]],
+		["точка поднята на 2 м", [Vector3(start[0]) + Vector3.UP * 2.0, start[1], start[2], start[3]]],
+	]
+	for pick in starts:
+		_zoom_reset(pick[1])
+		var first: float = _zoom_ground_dist()
+		print("Камера, откуда: ", pick[0], " — даль до точки %.1f м, наклон %.0f°, точка на высоте %.2f м; до земли по взгляду %s"
+			% [target_zoom, target_pitch, target_pivot.y,
+			("%.2f м — земля ПЕРЕД точкой" % first) if first >= 0.0 and first < target_zoom
+			else (("%.2f м — точка ВИСИТ перед землёй" % first) if first >= 0.0 else "земли нет")])
+		for law in ["прежний", "к земле"]:
+			_zoom_reset(pick[1])
+			_zoom_law(law)
+	# Кадр не дёргается: в покое и посреди сглаживания (камера ещё едет к цели).
+	for mode in ["в покое", "посреди сглаживания"]:
+		_zoom_reset(start)
+		if mode == "посреди сглаживания":
+			cur_zoom = target_zoom * 1.4
+			cur_pitch = target_pitch + 3.0
+			cur_yaw = target_yaw - 5.0
+		var eye_t: Vector3 = target_pivot + _view_back(target_pitch, target_yaw) * target_zoom
+		var eye_c: Vector3 = cur_pivot + _view_back(cur_pitch, cur_yaw) * cur_zoom
+		var pivot_was: Vector3 = target_pivot
+		_anchor_to_ground()
+		var jump_t: float = eye_t.distance_to(target_pivot + _view_back(target_pitch, target_yaw) * target_zoom)
+		var jump_c: float = eye_c.distance_to(cur_pivot + _view_back(cur_pitch, cur_yaw) * cur_zoom)
+		print("Камера, переезд точки ", mode, ": точка сдвинулась на %.2f м, камера — на %.4f мм (цель) и %.4f мм (нынешняя) — норма ноль"
+			% [pivot_was.distance_to(target_pivot), jump_t * 1000.0, jump_c * 1000.0])
+	# Когда точка переезжать НЕ должна: камера высоко над островом смотрит в небо
+	# (земли по взгляду нет) и камера смотрит почти вдоль земли (земля по взгляду
+	# дальше точки больше чем вполовину). Печатаем, что увидел луч, — иначе «не
+	# сдвинулась» могло бы значить «луч упёрся во что-то третье».
+	for probe in [["в небо", 25.0, 20.0, 5.0], ["вдоль земли", -6.0, 4.0, 4.0]]:
+		_zoom_reset([Vector3(start[0]) + Vector3.UP * float(probe[2]), start[1], probe[1], probe[3]])
+		var seen: float = _zoom_ground_dist()
+		var reach: float = target_zoom * ANCHOR_REACH + ANCHOR_SPARE
+		var pivot_was2: Vector3 = target_pivot
+		_anchor_to_ground()
+		print("Камера, взгляд ", probe[0], " (наклон %.0f°, даль %.0f м): " % [float(probe[1]), target_zoom],
+			("земли по взгляду нет" if seen < 0.0 else "земля по взгляду в %.1f м при пределе переезда %.1f м" % [seen, reach]),
+			"; точка сдвинулась на %.2f м — норма ноль" % pivot_was2.distance_to(target_pivot))
+	_zoom_reset(start)
+
+
+# Колесо до упора одним законом: «прежний» — к поворотной точке, «к земле» — с
+# переездом точки перед каждым щелчком. Печатает, за сколько щелчков камера
+# подходит к земле на метр и на полметра, как близко вообще, на какую долю щелчок
+# сокращает путь до земли в начале и в конце и сколько щелчков камера не видела
+# земли перед собой (ушла под землю).
+func _zoom_law(law: String) -> void:
+	# Путь до земли после каждого щелчка (−1 — земли перед камерой нет) и упёрся
+	# ли щелчок в ближний предел: такой щелчок обрезан, и его доля не мерка.
+	var ground: Array = [_zoom_ground_dist()]
+	var capped: Array = [false]
+	for _i in range(200):
+		if law == "к земле":
+			_anchor_to_ground()
+		var was: float = target_zoom
+		target_zoom = clampf(target_zoom * 0.9, ZOOM_NEAR, ZOOM_FAR)
+		ground.append(_zoom_ground_dist())
+		capped.append(was * 0.9 < ZOOM_NEAR)
+		if is_equal_approx(was, target_zoom):
+			break
+	var to_one := -1
+	var to_half := -1
+	var closest := INF
+	var blind := 0
+	var cuts: Array = []
+	for k in range(ground.size()):
+		var d: float = ground[k]
+		if d < 0.0:
+			blind += 1
+			continue
+		closest = minf(closest, d)
+		if to_one < 0 and d <= 1.0:
+			to_one = k
+		if to_half < 0 and d <= 0.5:
+			to_half = k
+		if k > 0 and float(ground[k - 1]) > 0.0 and not capped[k]:
+			cuts.append(1.0 - d / float(ground[k - 1]))
+	print("    закон «", law, "»: до земли на метр — ",
+		("за %d щелчков" % to_one) if to_one >= 0 else "НЕ ПОДХОДИТ",
+		", на полметра — ", ("за %d" % to_half) if to_half >= 0 else "не подходит",
+		"; ближе всего %.2f м; щелчок сокращает путь до земли в начале на %.1f%%, в конце пути на %.1f%%"
+		% [closest, float(cuts[0]) * 100.0 if not cuts.is_empty() else 0.0,
+		float(cuts[-1]) * 100.0 if not cuts.is_empty() else 0.0],
+		"; камера под землёй ", blind, " щелчков")
+
+
+func _zoom_reset(start: Array) -> void:
+	target_pivot = start[0]
+	target_yaw = float(start[1])
+	target_pitch = float(start[2])
+	target_zoom = float(start[3])
+	cur_pivot = target_pivot
+	cur_yaw = target_yaw
+	cur_pitch = target_pitch
+	cur_zoom = target_zoom
+	_apply_camera()
+
+
+# Путь от камеры (целевой) до земли по взгляду; −1 — земли перед собой нет.
+func _zoom_ground_dist() -> float:
+	var back: Vector3 = _view_back(target_pitch, target_yaw)
+	var eye: Vector3 = target_pivot + back * target_zoom
+	var query := PhysicsRayQueryParameters3D.create(eye, eye - back * 2000.0)
+	var result := get_world_3d().direct_space_state.intersect_ray(query)
+	return -1.0 if result.is_empty() else eye.distance_to(result.position)
+
+
 func _ui_check() -> void:
 	get_viewport().size_changed.disconnect(_on_window_resized)
 	for size in [Vector2i(1152, 648), Vector2i(1366, 768), Vector2i(1920, 1080),
@@ -7456,6 +7731,7 @@ func _story_plan_bench(args: PackedStringArray, set_ms: int) -> void:
 			plants._next = 1
 			plants._rng.seed = 20261005 + t
 			var touch0: int = plants.meet_stats().x
+			var shut0: int = plants.meet_shut()
 			var ok := true
 			for pick in plan:
 				var at: Vector3 = _story_spot(pick, poppy)
@@ -7473,17 +7749,21 @@ func _story_plan_bench(args: PackedStringArray, set_ms: int) -> void:
 				won += 1
 				won_at += secs
 				var where: float = -INF
+				var low: float = 0.0
 				for pid in plants.patches:
 					var q: Dictionary = plants.patches[pid]
 					if String(q["id"]) == born and not plants.patches.has(int(q.get("from", -1))):
 						where = maxf(where, Vector3(q["pos"]).y - centre.y)
-				lines.append("на %.0f-й с, +%.1f м, касаний %d" % [secs, where, touches])
+						low = plants.shut_at(Vector3(q["pos"]))
+				lines.append("на %.0f-й с, +%.1f м, закрыто %.0f°, касаний %d, отказов по месту %d"
+					% [secs, where, low, touches, plants.meet_shut() - shut0])
 			else:
 				froze += 1
 				froze_at += secs
 				if touches > 0:
 					luck += 1
 				var gap: float = INF
+				var meet_at := Vector3.ZERO
 				var a_id: String = String(plan[0][0])
 				var b_id: String = String(plan[1][0])
 				for pa in plants.patches:
@@ -7491,10 +7771,18 @@ func _story_plan_bench(args: PackedStringArray, set_ms: int) -> void:
 						continue
 					for pb in plants.patches:
 						if String(plants.patches[pb]["id"]) == b_id:
-							gap = minf(gap, Vector3(plants.patches[pa]["pos"]).distance_to(
-								plants.patches[pb]["pos"]))
-				lines.append("нет, сад замер к %.0f-й с, касаний %d, ближе всего %.0f см"
-					% [secs, touches, gap * 100.0])
+							var d: float = Vector3(plants.patches[pa]["pos"]).distance_to(
+								plants.patches[pb]["pos"])
+							if d < gap:
+								gap = d
+								meet_at = (Vector3(plants.patches[pa]["pos"])
+									+ Vector3(plants.patches[pb]["pos"])) * 0.5
+				var shut_s: String = ""
+				if meet_at != Vector3.ZERO:
+					shut_s = " на %+.1f м, закрыто %.0f°" % [meet_at.y - centre.y,
+						plants.shut_at(meet_at)]
+				lines.append("нет, сад замер к %.0f-й с, касаний %d, отказов по месту %d, ближе всего %.0f см%s"
+					% [secs, touches, plants.meet_shut() - shut0, gap * 100.0, shut_s])
 		print("Стенд острова: ход «", {"right": "верный", "edge": "верный, мак у края",
 			"wrong": "неверный"}[way], "» ",
 			plan, " — посажено в ", sown, " из ", tries, ", ", born, " родился в ", won,
@@ -7527,7 +7815,8 @@ func _story_plan_bench(args: PackedStringArray, set_ms: int) -> void:
 				if fmod(secs, story.CHECK_EVERY) < plants.TICK:
 					story.check()
 			var verdict: String = "пройден" if story.state == story.WON else (
-				"проигран" + (" (не повезло)" if story.lost_by_luck() else " (не встретились)")
+				"проигран" + (" (место не то)" if story.lost_by_place()
+					else (" (не повезло)" if story.lost_by_luck() else " (не встретились)"))
 				if story.state == story.LOST else "не решился")
 			verdicts.append("%s на %.1f-й с%s" % [verdict, secs,
 				"" if steps.size() == lv["plan"][way].size()
@@ -8609,6 +8898,21 @@ func _poppy_check() -> void:
 	# четыре стебля дугой, листья, два ряда лепестков и кольцо тычинок. Число
 	# нужно знать — новый вид легко сделать вдесятеро дороже прежних и заметить
 	# это только по кадру, который встал.
+	# ПО ЧАСТЯМ (05.11.2026): одна полная пересборка с подсчётом — что в кусте дорого.
+	plants.tri_probe.clear()
+	plants.tri_probe_on = true
+	for cell in plants.by_cell.keys():
+		plants._mark_cell(cell)
+	plants.flush_now()
+	plants.tri_probe_on = false
+	var probe_sum := 0
+	for key in plants.tri_probe:
+		probe_sum += int(plants.tri_probe[key])
+	var probe_parts: Array = []
+	for key in plants.tri_probe:
+		probe_parts.append("%s %d (%.0f%%)" % [key, int(plants.tri_probe[key]),
+			100.0 * float(plants.tri_probe[key]) / maxf(float(probe_sum), 1.0)])
+	print("Мак: треугольники по частям — ", ", ".join(probe_parts))
 	var tris := 0
 	for cell in plants.cell_nodes:
 		var mesh: ArrayMesh = plants.cell_nodes[cell].mesh
@@ -9574,11 +9878,27 @@ func _print_bench(args: PackedStringArray) -> void:
 	# самого стенда при том же саде и тех же мешах. Так и вышло 13.09.2026: у
 	# лианы, мха и лиамоха сменились меши при совпавших садах.
 	var mesh_kept: int = plants.mesh_print
+	plants.sedum_probe_reset()
+	plants.sedum_probe = true
 	for cell in plants.by_cell.keys():
 		plants._mark_cell(cell)
 	plants.flush_now()
+	plants.sedum_probe = false
 	plants.mesh_print = mesh_kept
 	plants.print_meshes = false
+	if PlantsData.ITEMS.has(kind) and PlantsData.ITEMS[kind].has("sedum"):
+		var tufts: int = maxi(plants.sedum_tufts, 1)
+		var stems: int = maxi(plants.sedum_stems, 1)
+		print("Мах: кочек ", plants.sedum_tufts, ", стебельков ", plants.sedum_stems,
+			" (", snappedf(float(plants.sedum_stems) / float(tufts), 0.1), " на кочку), веточек ",
+			plants.sedum_twigs, ", коробочек ", plants.sedum_pods, "; высота стебелька в среднем ",
+			snappedf(plants.sedum_tall_sum / float(stems) * 100.0, 0.1), " см, наибольшая ",
+			snappedf(plants.sedum_tall_top * 100.0, 0.1), " см; краснота в среднем ",
+			snappedf(plants.sedum_red_sum / float(stems) * float(PlantsData.ITEMS[kind].get("red_reach", 0.5)) * 100.0, 0.1),
+			"% длины; треугольников ", plants.sedum_tris, " (", plants.sedum_tris / tufts, " на кочку)")
+	if PlantsData.ITEMS.has(kind) and PlantsData.is_plant(kind) \
+			and SpacePlantsScript._needs_cushion(PlantsData.ITEMS[kind]):
+		print("Площадь ковра ", kind, ": ", snappedf(plants.carpet_area(kind), 0.01), " м²")
 	print("Отпечаток роста (", kind, "): ", secs, " с роста, ударов ", ticks,
 		", растений ", plants.patches.size(), "; удар сердца в среднем ",
 		snappedf(beat_sum / maxf(float(ticks), 1.0), 0.01), " мс, худший ",
@@ -10206,10 +10526,15 @@ func _lia_shot(args: PackedStringArray) -> void:
 	for child in get_children():
 		if child is CanvasLayer:
 			child.visible = false
-	_seed_structures()
-	_flush_chunks()
+	var stem: bool = SpacePlantsScript._is_stem(PlantsData.ITEMS[kind])
 	plants._rng.seed = int(_arg_num(args, "--sow", 20260904.0))
-	_seed_vine(kind)
+	if stem:
+		_seed_structures()
+		_flush_chunks()
+		_seed_vine(kind)
+	else:
+		# КОВЁР — НА ОТКРЫТОЙ ЗЕМЛЕ, без глыбы: у маха опоры нет и не нужно.
+		_seed_moss(int(_arg_num(args, "--many", 1.0)), kind)
 	var secs: float = _arg_num(args, "--secs", 90.0)
 	for i in range(int(secs / plants.TICK)):
 		plants._tick(plants.TICK)
@@ -10233,6 +10558,8 @@ func _lia_shot(args: PackedStringArray) -> void:
 			heads.append(at)
 		elif q.has("bush") and float(q["m"]) >= 0.7:
 			heads.append(at + Vector3.UP * 0.22)
+		elif not stem and float(q["m"]) >= 0.85:
+			heads.append(at + Vector3.UP * 0.12)
 	if lo.x == INF:
 		print("Кадры: растения ", kind, " нет")
 		get_tree().quit()
@@ -10265,8 +10592,9 @@ func _lia_shot(args: PackedStringArray) -> void:
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(
 			"user://" + kind + "_" + String(v[4]) + ".png")
-	print("Кадры ", kind, ": ", views.size(), " снимков в user://, звеньев ",
-		plants.vine_stats(kind)["links"])
+	print("Кадры ", kind, ": ", views.size(), " снимков в user://, ",
+		("звеньев %d" % plants.vine_stats(kind)["links"]) if stem
+			else ("кочек %d" % _plant_count(kind)))
 	get_tree().quit()
 
 

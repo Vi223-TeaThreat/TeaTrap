@@ -39,6 +39,7 @@ const ENGINE_CALLS := [
 	"_physics_process", "_input", "_unhandled_input", "_unhandled_key_input",
 	"_shortcut_input", "_notification", "_draw", "_gui_input", "_to_string",
 	"_get", "_set", "_get_property_list", "_validate_property",
+	"_initialize", "_finalize",          # приборы, запущенные как `--script` (SceneTree)
 ]
 # Точки входа шейдера: их тоже зовёт движок.
 const SHADER_ENTRIES := ["vertex", "fragment", "light", "start", "process", "sky", "fog"]

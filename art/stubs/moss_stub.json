@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "about": "Заглушки особых столбцов листа art/moss.png, сделанные нейросетью по её слову 05.11.2026: «генерация через тебя, я только заменяю картинку своей, когда дойдут руки». Манера — пиксельная (её выбор 05.11.2026, третий ряд пробы коры). Рисунок — от исходника, цвета каждой клетки — с прежней заглушки того же возраста (ref.png). Её столбцы 1–4 не трогаются; как только она вернёт свой столбец через Texture.gd --hand-from, его заглушка стирается.",
+  "build": "godot --headless --path E:\\vi\\pilot --script res://tools/stubs.gd [-- --cols=6,7]  затем  --script res://Texture.gd -- --stubs  затем  --import",
+  "art_direction_brief": "art/КАК-РИСОВАТЬ.txt, разделы 4 и 5а–5е",
+  "reference": "art/stubs/ref.png — лист, каким игра показывала его до заглушек (05.11.2026)",
+  "assets": [
+    {
+      "id": "bark",
+      "role": "кора лианы, столбец 6, 9 возрастов",
+      "path": "art/stubs/moss_stub.png, столбец 6",
+      "status": "в игре",
+      "technical": {
+        "dimensions": "32x32 на возраст, 9 возрастов",
+        "alpha": false,
+        "seamless": "по кругу слева-направо и сверху-вниз",
+        "colors": "серое, 5 тонов на клетку; середина и разброс тона по возрастам как у прежней коры",
+        "filtering": "nearest"
+      },
+      "source": {
+        "kind": "generated",
+        "file": "art/stubs/src/bark.webp",
+        "url_or_tool": "FLUX.1 [schnell] (black-forest-labs/FLUX.1-schnell) через Space evalstate/flux1_schnell, открытый вход Gradio",
+        "model_license": "Apache-2.0",
+        "created_at": "2026-11-05",
+        "seed": 51102,
+        "size": "1024x1024",
+        "steps": 4,
+        "prompt_or_source_record": "Pixel art seamless tileable texture of old grapevine bark, flat front view filling the whole frame, vertical fibers and deep furrows running top to bottom, chunky clean pixel clusters, limited palette of six grays, retro 16-bit game tile, flat even lighting, no background, no text",
+        "processing": "tools/stubs.gd, режим bark: кусок 32·k точек (k от 22 у молодой до 11 у старой), бесшовная склейка краёв, усреднение до 32×32, тон по середине и разбросу прежней коры, 5 ступеней"
+      },
+      "verification": {
+        "native_scale_reviewed": true,
+        "in_engine_reviewed": false,
+        "technical_checks_passed": true,
+        "approved_by": "Виктория, 05.11.2026 — выбрана манера по пробе"
+      }
+    }
+  ],
+  "collected_not_in_game": {
+    "about": "06.11.2026: собраны в art/stubs/moss_stub.png, в moss.png НЕ положены — ждут её взгляда по preview.png. Нейросеть нарисовала мимо заказа, части взяты рамкой crop (PLAN в tools/stubs.gd).",
+    "sources": [
+      {
+        "file": "art/stubs/src/petals.webp", "created_at": "2026-11-06", "seed": 53001, "size": "1024x1024", "steps": 4,
+        "model": "FLUX.1 [schnell], Apache-2.0, Space evalstate/flux1_schnell",
+        "drawn": "два кремовых лепестка на ножках (первый двойной, рогаткой) и два целых цветка мака на стеблях, головки слиплись краями",
+        "used": "столбцы 10–11 — узкий лепесток (второй предмет), 11 зеркально; 16 — левая половина первой головки с отражением; 17 — правая половина второй головки с отражением; 16–17 растянуты по контуру прежней заглушки"
+      },
+      {
+        "file": "art/stubs/src/sprouts.webp", "created_at": "2026-11-06", "seed": 53002, "size": "1024x1024", "steps": 4,
+        "model": "FLUX.1 [schnell], Apache-2.0, Space evalstate/flux1_schnell",
+        "drawn": "перистый лист на черешке, две коробочки мака, усик, пучок волосков",
+        "used": "столбцы 14–15 — лист без черешка, 15 зеркально; 13 — пучок волосков на все возрасты"
+      }
+    ]
+  },
+  "hand_columns": "мох 1–4 и лист лианы 7–9 — её рисунок, заглушек им не бывает (HAND_PARTS в Texture.gd)",
+  "pending": "тело мха (5) и тело лиамоха (12) — ждут картинки textures (art/stubs/gen.sh: тело мха слева, тело лиамоха справа); без учётной записи Hugging Face даёт около трёх запусков в сутки («ZeroGPU quota exceeded»). Столбцы 10–11, 13–17 собраны 06.11, см. collected_not_in_game",
+  "publishing": "Если заглушки останутся в демке, на странице itch.io в разделе об ИИ отметить, что часть текстур сделана нейросетью."
+}
