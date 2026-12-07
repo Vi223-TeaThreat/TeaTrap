@@ -284,6 +284,8 @@ var _stub_sectors: int = 0
 var _met_touch: int = 0                 # касаний, прошедших мерку зазора
 var _met_born: int = 0                  # и сколько из них дали третий вид
 var _met_deny: int = 0                  # ... а сколько сорвалось после броска
+# ... и ОТЧЕГО сорвалось, по причинам (`_meet_born`). Только для проверок.
+var met_why: Dictionary = {}
 # ПРОБА СОСТОЯНИЙ, пока условия не прописаны: ключ `--state=` — ступень от −3 до 3,
 # `dead` или `bands` (семь полос по острову с запада на восток). Пусто — всё нейтрально.
 var state_test: String = ""
@@ -5546,12 +5548,13 @@ func _sow_group(first: int, def: Dictionary) -> void:
 		return
 	var many_r: Array = def["sow_many"]
 	var many: int = _rng.randi_range(int(many_r[0]), int(many_r[1]))
-	if many <= 1:
+	if many <= 1 or (def.has("sow_extra_chance") and _rng.randf() >= float(def["sow_extra_chance"])):
 		return
 	var p0: Dictionary = patches[first]
 	var id: String = String(p0["id"])
 	var bulk0: float = float(p0["bulk"])
 	var gap: float = SIT_APART * 2.0 * _patch_span(1.0, bulk0) * float(def.get("room_k", 1.0))
+	gap *= float(def.get("sow_spacing_k", 1.0))
 	var home: Vector3 = p0["pos"]
 	for _k in range(many - 1):
 		for _t in range(SOW_TRIES):
@@ -5569,7 +5572,7 @@ func _sow_group(first: int, def: Dictionary) -> void:
 			var spot: Dictionary = main.grid.calm_surface_near(at)
 			if spot.is_empty() or not _fits_surface(spot["nrm"], def):
 				continue
-			if Vector3(spot["pos"]).distance_to(home) > gap * SOW_REACH:
+			if Vector3(spot["pos"]).distance_to(home) > gap * SOW_REACH * float(def.get("sow_radius_k", 1.0)):
 				continue
 			var bulk: float = _child_bulk(bulk0, def)
 			if _crowded(spot["pos"], bulk, id):
@@ -6454,6 +6457,31 @@ func _wide_id(id: String) -> float:
 #
 # ЗАМКНУТЬСЯ ЭТО НЕ МОЖЕТ: рождение третьего вида зовёт проверку и для него, но
 # в парах его нет, и он выходит на первой же строке.
+var _meet_round: Array = []
+var _meet_wait: float = 0.0
+var _quiet_meet_due: bool = false
+
+func _mature_meet_step(dt: float) -> void:
+	if dt <= 0.0:
+		return
+	if _meet_round.is_empty():
+		_meet_wait -= dt
+		if _meet_wait > 0.0:
+			return
+		_meet_round = patches.keys()
+	for i in range(mini(12, _meet_round.size())):
+		var pid: int = _meet_round.pop_back()
+		if not patches.has(pid):
+			continue
+		var p: Dictionary = patches[pid]
+		var def: Dictionary = PlantsData.ITEMS[p["id"]]
+		if float(p.get("lived", 0.0)) >= _state_span(p, def):
+			_meet_check(pid)
+	if _meet_round.is_empty():
+		_meet_wait = 3.0
+		_quiet_meet_due = false
+
+
 func _meet_check(pid: int) -> void:
 	if not patches.has(pid):
 		return
@@ -6553,21 +6581,26 @@ func _meet_born(a: Dictionary, b: Dictionary, rule: Dictionary) -> bool:
 	if _is_stem(def):
 		spot = _ground_near(mid, [Vector3(a["pos"]), Vector3(b["pos"])])
 	if spot.is_empty() or not _fits_surface(spot["nrm"], def):
+		_met_note("земля")
 		return false
 	if _meet_taken(Vector3(spot["pos"]), born, float(rule.get("apart", 1.5))):
+		_met_note("рядом уже родился")
 		return false
 	# Новорождённый на стыке — СРЕДНЕГО размера: он корень своего пятна, и от
 	# него размер пойдёт убывать к краю, как у всякого посаженного.
 	var bulk: float = _rng.randf_range(0.9, BULK_MAX - 0.15)
 	if _crowded(Vector3(spot["pos"]), bulk, born):
+		_met_note("тесно")
 		return false
 	# УСЛОВИЕ МЕСТА — ПОСЛЕДНИМ: оно одно здесь щупает землю вокруг, и спрашивать
 	# его стоит лишь тогда, когда всё прочее уже позволило.
 	if rule.has("open") and not open_spot(spot, float(rule["open"])):
 		_met_shut += 1
+		_met_note("место не открытое")
 		return false
 	var pid: int = _create(spot, born, float(rule.get("born_at", 0.05)), bulk)
 	if pid < 0:
+		_met_note("не посадился")
 		return false
 	# И РОДИВШЕЕСЯ НА СТЫКЕ — ТОЖЕ (решение пользователя 2026-08-29: толчок даётся
 	# «в том числе при появлении реакции между растениями с появлением нового»).
@@ -6593,9 +6626,51 @@ func _meet_born(a: Dictionary, b: Dictionary, rule: Dictionary) -> bool:
 	# выполняются условия задания, нужно на местности показать, где конкретно это
 	# произошло»). Метка живёт в `SpaceMain` — см. `mark_find`; здесь только
 	# точка, потому что рождение на стыке идёт через одно это место.
+	if def.has("sedum") and main.story.active():
+		var newborn: Dictionary = patches[pid]
+		newborn["seen_calm"] = true
+		var cell: int = int(newborn["cell"])
+		var parts: int = _parts_for(cell)
+		_rebuild_part(cell, pid % parts, parts)
 	main.mark_find(Vector3(spot["pos"]))
 	_met_born += 1
 	return true
+
+
+func _met_note(why: String) -> void:
+	met_why[why] = int(met_why.get(why, 0)) + 1
+
+
+# СКОЛЬКО ПАР СОШЛОСЬ БЫ СЕЙЧАС, спроси их (стенд встречи мха с маком): растения
+# вида `a` в мерке касания с `b` — и сколько из них получили бы отказ «тесно» и
+# «место не открытое». Случайности не трогает: жребий тесноты берётся на копии.
+func meet_pairs_now(a: String, b: String) -> Vector3i:
+	var rule: Dictionary = {}
+	for r in PlantsData.MEETS:
+		if Array(r["who"]).has(a) and Array(r["who"]).has(b):
+			rule = r
+	if rule.is_empty():
+		return Vector3i.ZERO
+	var keep: int = _rng.state
+	var out := Vector3i.ZERO
+	for pid in patches:
+		var p: Dictionary = patches[pid]
+		if String(p["id"]) != a or not _meet_ripe(p, rule):
+			continue
+		var mate: int = _mate_near(p, b, rule)
+		if mate < 0:
+			continue
+		out.x += 1
+		var mid: Vector3 = (Vector3(p["pos"]) + Vector3(patches[mate]["pos"])) * 0.5
+		var spot: Dictionary = main.grid.calm_surface_near(mid)
+		if spot.is_empty():
+			continue
+		if _crowded(Vector3(spot["pos"]), 1.0, String(rule["born"])):
+			out.y += 1
+		elif rule.has("open") and not open_spot(spot, float(rule["open"])):
+			out.z += 1
+	_rng.state = keep
+	return out
 
 
 const GROUND_FLAT: float = 0.7
@@ -7167,6 +7242,11 @@ func _beat_run(deadline: int) -> bool:
 	# Рост НЕ пересобирает на месте — только помечает. Собирает `_process` с
 	# запасом на кадр: иначе каждый толчок роста был бы заминкой.
 	_mark_steps()
+	if not _beat_walk.is_empty() and _live.is_empty():
+		_meet_round = []
+		_meet_wait = 0.0
+		_quiet_meet_due = true
+	_mature_meet_step(_beat_dt)
 	_beat_walk = []
 	_beat_sprouts = []
 	_beat_on = false
@@ -7208,6 +7288,9 @@ func beat_settle() -> void:
 
 # БРОСИТЬ НАЧАТЫЙ УДАР, не доделывая: сад, по которому он шёл, снесён или заменён.
 func _beat_drop() -> void:
+	_meet_round.clear()
+	_meet_wait = 0.0
+	_quiet_meet_due = false
 	_beat_queue.clear()
 	_beat_on = false
 	_beat_walk = []
@@ -7610,7 +7693,7 @@ func _sprout_from(pid: int, p: Dictionary, def: Dictionary) -> Dictionary:
 			if not over.is_empty():
 				_hang_win += 1
 				return over
-	var tries: int = maxi(int(def.get("support_tries", 1)), 1)
+	var tries: int = maxi(int(def.get("support_tries", 1)), int(def.get("spread_choices", 1)))
 	# Тяга к опоре тоже СВОЯ У КАЖДОЙ ВЕТВИ: у одной опора решает всё, другая
 	# уходит в сторону по пустому месту. Одинаковая тяга и сгоняла их в сноп.
 	var pull: float = float(def.get("support_love", 0.0)) \
@@ -7641,7 +7724,24 @@ func _sprout_from(pid: int, p: Dictionary, def: Dictionary) -> Dictionary:
 			# ему даёт собственная вольность побега.
 			score += float(def.get("air_love", 3.0)) * float(p.get("free_k", 0.0))
 		else:
-			score += pull * _support_ahead(p, spot, def)
+			if def.has("spread_choices"):
+				var node: Vector3i = main.grid.node_of(int(spot["cell"]))
+				var room := 0.65
+				for dx in range(-1, 2):
+					for dy in range(-1, 2):
+						for dz in range(-1, 2):
+							var cell: int = main.grid.node_seed(node + Vector3i(dx, dy, dz))
+							for other in by_cell.get(cell, {}):
+								if other == pid:
+									continue
+								var q: Dictionary = patches[other]
+								var gap: float = Vector3(spot["pos"]).distance_to(q["pos"])
+								if q["id"] == "poppy":
+									gap -= _space_of(PlantsData.ITEMS["poppy"], float(q["bulk"]), false).y
+								room = minf(room, gap)
+				score += room * 2.0
+			elif pull != 0.0:
+				score += pull * _support_ahead(p, spot, def)
 		# И РАСХОДИМСЯ СО СВОИМИ. Опора тянет все побеги в одну и ту же лучшую
 		# сторону, и на глыбе они шли тесным пучком вверх — «метла», только из
 		# параллельных плетей. Место, где своя же лиана уже есть, теперь хуже
@@ -10038,7 +10138,7 @@ func flush_now() -> void:
 # нечем, и кадр не может стоить меньше него.
 # Сколько растений ещё может измениться. Только для проверок.
 func live_count() -> int:
-	return _live.size()
+	return _live.size() + int(_quiet_meet_due)
 
 
 func rebuild_stats() -> Vector3:

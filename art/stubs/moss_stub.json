@@ -37,8 +37,9 @@
       }
     }
   ],
-  "collected_not_in_game": {
-    "about": "06.11.2026: собраны в art/stubs/moss_stub.png, в moss.png НЕ положены — ждут её взгляда по preview.png. Нейросеть нарисовала мимо заказа, части взяты рамкой crop (PLAN в tools/stubs.gd).",
+  "added_2026_11_06": {
+    "about": "Столбцы 10–11, 13–17 — в игре с 06.11.2026, её слово по preview.png: «возьми все». Нейросеть нарисовала мимо заказа, части взяты рамкой crop (PLAN в tools/stubs.gd).",
+    "approved_by": "Виктория, 06.11.2026, по preview.png (in_engine_reviewed: нет)",
     "sources": [
       {
         "file": "art/stubs/src/petals.webp", "created_at": "2026-11-06", "seed": 53001, "size": "1024x1024", "steps": 4,
@@ -55,6 +56,6 @@
     ]
   },
   "hand_columns": "мох 1–4 и лист лианы 7–9 — её рисунок, заглушек им не бывает (HAND_PARTS в Texture.gd)",
-  "pending": "тело мха (5) и тело лиамоха (12) — ждут картинки textures (art/stubs/gen.sh: тело мха слева, тело лиамоха справа); без учётной записи Hugging Face даёт около трёх запусков в сутки («ZeroGPU quota exceeded»). Столбцы 10–11, 13–17 собраны 06.11, см. collected_not_in_game",
+  "pending": "тело мха (5) и тело лиамоха (12) — ждут картинки textures (art/stubs/gen.sh: тело мха слева, тело лиамоха справа); без учётной записи Hugging Face даёт около трёх запусков в сутки («ZeroGPU quota exceeded»). Столбцы 10–11, 13–17 в игре с 06.11, см. added_2026_11_06",
   "publishing": "Если заглушки останутся в демке, на странице itch.io в разделе об ИИ отметить, что часть текстур сделана нейросетью."
 }

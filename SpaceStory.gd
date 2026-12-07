@@ -2,6 +2,8 @@ extends Node
 
 const LevelsData = preload("res://Levels.gd")
 const PlantsData = preload("res://Plants.gd")
+const Book = preload("res://DialogueBook.gd")
+const Editor = preload("res://DialogueEditor.gd")
 
 const PROGRESS_PATH := "user://story.cfg"
 const META_KEY := "story_level"
@@ -24,9 +26,12 @@ var _passed: Dictionary = {}
 var _note: String = ""
 var _note_left: float = 0.0
 var _armed: Dictionary = {}
+var _levels_open := false
+var _dialogues := Book.new()
+var _editor: Editor
 var _panel: PanelContainer
+var _panel_row: HBoxContainer
 var _status: Label
-var _stock_label: Label
 var _note_label: Label
 var _talk_layer: CanvasLayer
 var _talk_panel: PanelContainer
@@ -152,10 +157,13 @@ func begin() -> void:
 			main._select_tool(String(id))
 			break
 	state = TALK
-	var lines: Array = (level["talk"]["start"] as Array).duplicate()
+	var lines := _dialogues.lines(level, "start")
 	if not goal_exists(level):
-		lines.append_array(level["talk"].get("draft", []))
-	_talk(lines, [["начать", _play]])
+		lines.append_array(_dialogues.lines(level, "draft"))
+	if lines.is_empty():
+		_play()
+	else:
+		_talk(Array(lines), [["начать", _play]])
 
 
 func can_plant(id: String) -> bool:
@@ -252,7 +260,7 @@ func _win() -> void:
 	if not testing:
 		_save_progress()
 	refresh()
-	_talk(level["talk"]["win"], [["остаться", _talk_close],
+	_talk(Array(_dialogues.lines(level, "win")), [["остаться", _talk_close],
 		["на свободный остров", leave]])
 
 
@@ -263,9 +271,10 @@ func _lose() -> void:
 	# ПРОИГРЫШ ОБЪЯСНЯЕТСЯ ЧЕСТНО (её решение 09.10.2026): встретились, но место не
 	# то (у маха — тень или низина) — это третья причина, а не невезение.
 	var why: String = "lose_luck" if touched else "lose_apart"
-	if main.plants.meet_shut() > _shut_start and level["talk"].has("lose_place"):
+	if main.plants.meet_shut() > _shut_start and _dialogues.has_dialogue(level, "lose_place"):
 		why = "lose_place"
-	_talk(level["talk"][why], [["заново", restart], ["на свободный остров", leave]])
+	_talk(Array(_dialogues.lines(level, why)),
+		[["заново", restart], ["на свободный остров", leave]])
 
 
 func _play() -> void:
@@ -323,17 +332,28 @@ func _label(text: String, size: int, alpha: float) -> Label:
 	return label
 
 
+func _menu_button(font_size: int = -1) -> Button:
+	var button: Button = main._list_button(font_size, true)
+	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	return button
+
+
 func build_panel(layer: CanvasLayer) -> void:
 	var ui: int = main.ui_scale
 	var open: bool = bool(main.menu_open.get("story", true))
 	var panel := PanelContainer.new()
 	_panel = panel
-	panel.add_theme_stylebox_override("panel", main._panel_box(false))
-	panel.anchor_left = 1.0
-	panel.anchor_right = 1.0
-	panel.offset_right = -12
-	panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	layer.add_child(panel)
+	panel.add_theme_stylebox_override("panel", main._glass_box())
+	main._glass_panel(panel)
+	var row := HBoxContainer.new()
+	_panel_row = row
+	row.anchor_right = 1.0
+	row.offset_right = -12
+	row.alignment = BoxContainer.ALIGNMENT_END
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(row)
+	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	row.add_child(panel)
 	place()
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 0)
@@ -341,31 +361,67 @@ func build_panel(layer: CanvasLayer) -> void:
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 4 * ui)
 	column.add_child(head)
-	head.add_child(main._icon_button("story"))
-	var title_text: String = "Сюжетный режим"
+	var menu: Button = main._icon_button("story")
+	menu.text = "Меню"
+	menu.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	menu.add_theme_font_size_override("font_size", (main.UI_FONT + 1) * ui)
+	head.add_child(menu)
 	if active():
-		title_text = "Остров %d · %s" % [number(), String(level["name"])]
-	var title := _label(title_text, main.UI_FONT_SMALL, 0.5 if not active() else 0.85)
-	title.visible = open
-	head.add_child(title)
-	main.menu_titles["story"] = title
+		column.add_child(_label(String(level["name"]), main.UI_FONT_SMALL, 0.85))
+		_build_hud(column)
 	var body := VBoxContainer.new()
-	body.add_theme_constant_override("separation", 0)
 	body.visible = open
 	column.add_child(body)
 	main.menu_bodies["story"] = body
+	var levels_button: Button = _menu_button()
+	levels_button.name = "LevelsToggle"
+	levels_button.text = "▾ Уровни" if _levels_open else "▸ Уровни"
+	body.add_child(levels_button)
+	var levels := VBoxContainer.new()
+	levels.name = "LevelList"
+	levels.visible = _levels_open
+	body.add_child(levels)
+	_build_list(levels)
+	levels_button.pressed.connect(func():
+		_levels_open = not _levels_open
+		levels.visible = _levels_open
+		levels_button.text = "▾ Уровни" if _levels_open else "▸ Уровни")
+	_build_garden_actions(body)
 	if active():
-		_build_hud(body)
-	else:
-		_build_list(body)
+		_build_island_actions(body)
+	var edit: Button = _menu_button()
+	edit.text = "Редактор диалогов"
+	edit.pressed.connect(_open_dialogue_editor)
+	body.add_child(edit)
+	if not OS.has_feature("web"):
+		var quit: Button = _menu_button()
+		quit.text = "Выйти из игры"
+		quit.tooltip_text = "Закрыть игру. Несохранённый сад пропадёт"
+		quit.pressed.connect(func():
+			if _armed_again("quit", quit, "Выйти из игры"):
+				get_tree().quit())
+		body.add_child(quit)
 	refresh()
+
+
+func _open_dialogue_editor() -> void:
+	if is_instance_valid(_editor):
+		return
+	_editor = Editor.new()
+	_editor.hide()
+	_editor.book = _dialogues
+	add_child(_editor)
+	if active():
+		_editor.select_island(number() - 1)
+	var available := Vector2i(main.get_viewport().get_visible_rect().size) - Vector2i(24, 24)
+	_editor.popup_centered(Vector2i(720, 480).min(available))
 
 
 func _build_list(body: VBoxContainer) -> void:
 	for i in range(LevelsData.LEVELS.size()):
 		var lv: Dictionary = LevelsData.LEVELS[i]
 		var id: String = String(lv["id"])
-		var b: Button = main._list_button()
+		var b: Button = _menu_button(main.UI_FONT - 1)
 		var text: String = "%d. %s" % [i + 1, String(lv["name"])]
 		if not goal_exists(lv):
 			text += " — заготовка"
@@ -399,33 +455,104 @@ func _build_hud(body: VBoxContainer) -> void:
 		main.UI_FONT_SMALL, 0.9))
 	_status = _label("", main.UI_FONT_SMALL, 0.7)
 	body.add_child(_status)
-	_stock_label = _label("", main.UI_FONT_SMALL, 0.7)
-	body.add_child(_stock_label)
 	_note_label = _label("", main.UI_FONT_SMALL, 1.0)
 	_note_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.55))
 	body.add_child(_note_label)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", main._chip_gap())
-	body.add_child(row)
-	var again: Button = main._list_button(main.UI_FONT_SMALL, true)
-	again.text = " заново "
+
+
+func _build_garden_actions(body: VBoxContainer) -> void:
+	# СОХРАНИТЬ ПРОГРЕСС — РУКОЙ, И ТОЛЬКО РУКОЙ (решение пользователя
+	# 2026-09-01: «добавь кнопку „сохранить прогресс“; если она не нажата — не
+	# сохраняй»). Сам по себе сад больше не пишется ни разу: ни по таймеру, ни
+	# после мазка, ни при закрытии окна. Зато и не портится: пробуешь что
+	# угодно, а вернуться всегда есть куда.
+	var save_btn := _menu_button()
+	save_btn.visible = not active()
+	save_btn.text = "сохранить"
+	save_btn.tooltip_text = "Записать сад на диск. Само по себе не сохраняется"
+	save_btn.pressed.connect(func():
+		var was: bool = main._game_on
+		main._game_on = true
+		main._save_garden()
+		main._game_on = was
+		save_btn.text = "записано"
+		# ПОДПИСЬ ВОЗВРАЩАЕТ САМА КНОПКА (`set_text`), а не лямбда. Панель может
+		# пересобраться раньше срока — лямбда потащила бы за собой мёртвую
+		# кнопку и движок ругался бы в отладчик; у подписки на метод связь
+		# рвётся вместе с кнопкой, сама собой.
+		get_tree().create_timer(2.0).timeout.connect(
+			save_btn.set_text.bind("сохранить")))
+	body.add_child(save_btn)
+
+	# СНИМОК ЭКРАНА — отдельной кнопкой (решение пользователя 2026-09-01,
+	# «критически важно для демо»). Кадр кладётся В ПАПКУ ИЗОБРАЖЕНИЙ
+	# пользователя, а не в user:// — из user:// его в демо никто не достанет.
+	var shot_btn := _menu_button()
+	shot_btn.text = "снимок"
+	shot_btn.tooltip_text = "Сохранить кадр в папку «Изображения»"
+	shot_btn.pressed.connect(func():
+		var mark: String = await main._save_shot()
+		shot_btn.text = "%s" % mark
+		get_tree().create_timer(2.5).timeout.connect(
+			shot_btn.set_text.bind("снимок")))
+	body.add_child(shot_btn)
+
+	# НАЧАТЬ ЗАНОВО. Стирает сохранённый сад и перечитывает сцену. Действие
+	# необратимое, поэтому кнопка переспрашивает сама: первое нажатие меняет
+	# подпись на «точно?», второе в ближайшие три секунды — выполняет.
+	var rb := _menu_button()
+	rb.visible = not active()
+	rb.text = "заново"
+	rb.tooltip_text = "Стереть сад и начать остров заново"
+	var armed: Array = [-10.0]
+	rb.pressed.connect(func():
+		var now: float = float(Time.get_ticks_msec()) / 1000.0
+		if now - armed[0] < 3.0:
+			main._reset_garden()
+		else:
+			armed[0] = now
+			rb.text = "точно?"
+			get_tree().create_timer(3.0).timeout.connect(
+				rb.set_text.bind("заново")))
+	body.add_child(rb)
+
+	var nb := _menu_button()
+	nb.visible = not active()
+	nb.text = "новый остров"
+	nb.tooltip_text = "Случайное зерно: другой остров той же породы. Сад стирается"
+	var armed_n: Array = [-10.0]
+	nb.pressed.connect(func():
+		var now: float = float(Time.get_ticks_msec()) / 1000.0
+		if now - armed_n[0] < 3.0:
+			main._new_island()
+		else:
+			armed_n[0] = now
+			nb.text = "точно?"
+			get_tree().create_timer(3.0).timeout.connect(
+				nb.set_text.bind("новый остров")))
+	body.add_child(nb)
+
+
+func _build_island_actions(body: VBoxContainer) -> void:
+	var again := _menu_button()
+	again.text = "заново"
 	again.tooltip_text = "Начать этот остров сначала"
 	again.pressed.connect(func():
-		if _armed_again("again", again, " заново "):
+		if _armed_again("again", again, "заново"):
 			restart())
-	row.add_child(again)
-	var out: Button = main._list_button(main.UI_FONT_SMALL, true)
-	out.text = " выйти "
+	body.add_child(again)
+	var out := _menu_button()
+	out.text = "Песочница"
 	out.tooltip_text = "Вернуться на свободный остров"
 	out.pressed.connect(func():
-		if _armed_again("out", out, " выйти "):
+		if _armed_again("out", out, "Песочница"):
 			leave())
-	row.add_child(out)
+	body.add_child(out)
 
 
 func place() -> void:
-	if _panel != null:
-		_panel.offset_top = main.head_bottom + 8 * main.ui_scale
+	if _panel_row != null:
+		_panel_row.offset_top = main.head_bottom + 8 * main.ui_scale
 
 
 func use_level(id: String) -> void:
@@ -434,8 +561,8 @@ func use_level(id: String) -> void:
 
 func panel_cleared() -> void:
 	_panel = null
+	_panel_row = null
 	_status = null
-	_stock_label = null
 	_note_label = null
 
 
@@ -444,8 +571,6 @@ func refresh() -> void:
 		return
 	if _status != null:
 		_status.text = _status_text()
-	if _stock_label != null:
-		_stock_label.text = _stock_text()
 	if _note_label != null:
 		_note_label.text = _note
 		_note_label.visible = _note != ""
@@ -464,19 +589,11 @@ func _status_text() -> String:
 	return "%s пока нет" % born
 
 
-func _stock_text() -> String:
-	var parts: Array = []
-	for id in level.get("stock", {}):
-		parts.append("%s ×%d" % [String(PlantsData.ITEMS[id]["name"]).to_lower(),
-			int(stock.get(id, level["stock"][id]))])
-	return "семена: " + " · ".join(parts)
-
-
 func _talk(lines: Array, end: Array) -> void:
 	_talk_lines = lines
 	_talk_page = 0
 	_talk_end = end
-	if testing:
+	if testing or lines.is_empty():
 		return
 	_talk_build()
 
@@ -485,21 +602,18 @@ func _talk_build() -> void:
 	_talk_drop()
 	var ui: int = main.ui_scale
 	_talk_layer = CanvasLayer.new()
+	_talk_layer.visible = not main.photo_mode
 	_talk_layer.layer = 2
 	main.add_child(_talk_layer)
 	var screen: Vector2 = main.get_viewport().get_visible_rect().size
 	var gap: float = 12.0 * float(ui)
 	var left: float = 12.0
 	var right: float = screen.x - 12.0
-	var under: float = 0.0
-	if main.toolbar_panel != null:
-		var tools: Vector2 = main.toolbar_panel.get_combined_minimum_size()
-		left += tools.x
-		under = maxf(under, tools.y)
-	if main.time_panel != null:
-		var clock: Vector2 = main.time_panel.get_combined_minimum_size()
-		right -= clock.x
-		under = maxf(under, clock.y)
+	var tools := _open_panel_size(main.toolbar_panel, "tools")
+	var clock := _open_panel_size(main.time_panel, "time")
+	left += tools.x
+	right -= clock.x
+	var under := maxf(tools.y, clock.y)
 	var wide: float = minf(36.0 * float(main.UI_FONT * ui), screen.x - 24.0)
 	var room: float = right - left - 2.0 * gap
 	var centre: float = screen.x * 0.5
@@ -509,19 +623,10 @@ func _talk_build() -> void:
 		centre = (left + right) * 0.5
 	else:
 		lift += under + gap
-	var box := StyleBoxFlat.new()
-	box.bg_color = Color(0.06, 0.08, 0.07, 0.82)
-	box.content_margin_left = 12 * ui
-	box.content_margin_right = 12 * ui
-	box.content_margin_top = 9 * ui
-	box.content_margin_bottom = 9 * ui
-	box.corner_radius_top_left = 10
-	box.corner_radius_top_right = 10
-	box.corner_radius_bottom_left = 10
-	box.corner_radius_bottom_right = 10
 	var panel := PanelContainer.new()
 	_talk_panel = panel
-	panel.add_theme_stylebox_override("panel", box)
+	panel.add_theme_stylebox_override("panel", main._glass_box())
+	main._glass_panel(panel)
 	panel.anchor_top = 1.0
 	panel.anchor_bottom = 1.0
 	panel.offset_left = centre - wide * 0.5
@@ -538,8 +643,20 @@ func _talk_build() -> void:
 	column.add_child(who)
 	var text := _label(String(_talk_lines[_talk_page]), main.UI_FONT + 1, 1.0)
 	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	text.custom_minimum_size = Vector2(wide - 24.0 * float(ui), 0.0)
+	var text_width := maxf(0.0, wide - 2.0 * main.GLASS_INSET * ui)
+	text.custom_minimum_size.x = text_width
 	column.add_child(text)
+	text.size.x = text_width
+	var text_limit := maxf(48.0, minf(screen.y * 0.42, screen.y - lift - 90.0 * ui))
+	if text.get_minimum_size().y > text_limit:
+		column.remove_child(text)
+		var scroll := ScrollContainer.new()
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		scroll.custom_minimum_size = Vector2(text_width, text_limit)
+		column.add_child(scroll)
+		text.custom_minimum_size.x = 0.0
+		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		scroll.add_child(text)
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_END
 	row.add_theme_constant_override("separation", 6 * ui)
@@ -551,12 +668,25 @@ func _talk_build() -> void:
 			row.add_child(_talk_button(String(pair[0]), pair[1]))
 
 
+func _open_panel_size(panel: PanelContainer, key: String) -> Vector2:
+	if panel == null:
+		return Vector2.ZERO
+	var body: Control = main.menu_bodies[key]
+	var title: Control = main.menu_titles.get(key)
+	var was_open := body.visible
+	body.show()
+	if title != null:
+		title.show()
+	var open_size := panel.get_combined_minimum_size()
+	body.visible = was_open
+	if title != null:
+		title.visible = was_open
+	return open_size
+
+
 func _talk_button(text: String, act: Callable) -> Button:
-	var b: Button = main._list_button(main.UI_FONT, false)
+	var b: Button = main._list_button(main.UI_FONT, true)
 	b.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	b.add_theme_stylebox_override("normal", main._chip_box(0.10))
-	b.add_theme_stylebox_override("hover", main._chip_box(0.20))
-	b.add_theme_stylebox_override("pressed", main._chip_box(0.26))
 	b.text = " %s " % text
 	b.pressed.connect(act)
 	return b

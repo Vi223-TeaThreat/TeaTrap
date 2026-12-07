@@ -103,6 +103,10 @@ var cur_zoom: float = 42.0
 var cur_pivot: Vector3 = Vector3.ZERO
 var orbiting: bool = false
 var panning: bool = false
+var photo_mode: bool = false
+var _middle_origin: Vector2
+var _middle_started: int
+var _middle_dragged: bool = false
 
 var cam_pivot: Node3D
 var camera: Camera3D
@@ -161,6 +165,7 @@ var story: Node
 var props: Node3D
 var buildings: Node3D
 var current_tool: String = "block"
+var tool_before_blur: String = "block"
 var branch_open: Dictionary = {}
 var branch_headers: Dictionary = {}
 var branch_boxes: Dictionary = {}
@@ -188,8 +193,9 @@ const BRUSHES := [
 ]
 
 const MODES := [
-	{"erase": false, "label": "класть"},
-	{"erase": true, "label": "снять"},
+	{"id": "place", "label": "класть"},
+	{"id": "erase", "label": "снять"},
+	{"id": "smooth", "label": "размыть"},
 ]
 
 # РАЗДЕЛЫ, СКРЫТЫЕ ИЗ ПАНЕЛИ. Валуны, обломки и коряги пока рисуются
@@ -372,13 +378,16 @@ func _ready() -> void:
 	elif "--growbench" in args:
 		# Одна лоза двумя путями: временем и кистью. См. `_grow_bench`.
 		await _fill_world()
-		_grow_bench()
+		await _grow_bench()
 		get_tree().quit()
 	elif "--meetbench" in args:
 		# Один стенд встречи, без остальной самопроверки: она идёт пять минут, а
 		# крутить числа встречи приходится по многу раз подряд.
 		await _fill_world()
-		_meet_stand()
+		if "--pair=poppy" in args:
+			_meet_poppy_stand(args)
+		else:
+			_meet_stand()
 		get_tree().quit()
 	elif "--showbench" in args:
 		# Чего стоит ПОКАЗ роста: сад растёт кадр за кадром, как в игре, и стенд
@@ -439,7 +448,7 @@ func _ready() -> void:
 		if not "--stay" in args:
 			get_tree().quit()
 	elif "--uicheck" in args:
-		await _ui_check()
+		await _ui_check("--touch" in args)
 		get_tree().quit()
 	elif "--zoomcheck" in args:
 		await _fill_world()
@@ -610,8 +619,9 @@ func _reset_garden() -> void:
 # 2026-09-01 по её решению — «если кнопка не нажата, не сохраняй». Правило одно
 # на все случаи: половинчатое («по кнопке, но ещё и при выходе») было бы хуже
 # любого из двух — на него нельзя положиться ни в ту, ни в другую сторону.
-func _notification(_what: int) -> void:
-	pass
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		panning = false
 
 
 const LevelsData = preload("res://Levels.gd")
@@ -1821,16 +1831,11 @@ func _erase(pick: Dictionary) -> void:
 # РОСТА, трогается в рост — не растение целиком, а именно точка (разбор точек —
 # в `_growth_point`).
 #
-# РАБОТАЕТ ТОЛЬКО ПРИ ОСТАНОВЛЕННОМ ВРЕМЕНИ, по её решению: «в будущем режим
-# времени будет вырезан, поэтому кисть стимуляции должна работать только при
-# остановленном времени». Пока время идёт, пункт в панели притушен — иначе
-# молчащая кисть читается поломкой.
-#
 # ПРЕЖДЕ ЗЕЛЕНЬ БУДИЛ ЛЮБОЙ МАЗОК ЗЕМЛЁЙ, и это тоже была её задача. Теперь
 # снято по её же решению «только новая кисть»: лепить рельеф можно, не боясь
 # разогнать сад, а рост стал отдельным осознанным действием.
 func _stimulate_at(screen_pos: Vector2) -> void:
-	if plants == null or not is_zero_approx(time_scale):
+	if plants == null:
 		return
 	var pick := _pick(screen_pos)
 	if not pick.has("pos"):
@@ -2032,7 +2037,7 @@ func _update_find(delta: float) -> void:
 
 # Показываем тонкий контур того, что появится по клику: глыбы или пятачка.
 func _update_frame() -> void:
-	if _hide_cursor:
+	if _hide_cursor or photo_mode:
 		frame_node.visible = false
 		return
 	if PlantsData.is_plant(current_tool) or PlantsData.is_prop(current_tool):
@@ -2168,7 +2173,12 @@ var ui_scale: int = 1
 const TOUCH_GAIN: float = 2.0      # во сколько раз крупнее мышиного при той же плотности
 
 
+var _ui_check_touch: bool = false
+
+
 func _screen_ui_scale() -> int:
+	if _ui_check_touch:
+		return 4
 	var density: float = DisplayServer.screen_get_scale()
 	if density <= 0.0:
 		# Не всякая платформа умеет отдавать плотность напрямую — тогда считаем
@@ -2190,7 +2200,7 @@ func _screen_ui_scale() -> int:
 # (плотный экран), а тач-повадки — двойное нажатие посадки, кнопки отмены и
 # наклона — только там, где есть стекло.
 func _touch_ui() -> bool:
-	return DisplayServer.is_touchscreen_available()
+	return _ui_check_touch or DisplayServer.is_touchscreen_available()
 
 
 # МЕНЮ НЕ ЗАНИМАЕТ БОЛЬШЕ СЕДЬМОЙ ЧАСТИ ЭКРАНА.
@@ -2305,6 +2315,7 @@ func _clear_toolbar() -> void:
 	menu_folds.erase("tools")
 	menu_folds.erase("time")
 	menu_folds.erase("story")
+	menu_titles.erase("tools")
 	menu_titles.erase("time")
 	menu_titles.erase("story")
 	if story != null:
@@ -2334,19 +2345,14 @@ func _chip_gap() -> int:
 	return 4 * ui_scale if _touch_ui() else 0
 
 
-func _panel_box(round_right: bool) -> StyleBoxFlat:
+const GLASS_INSET := 17
+
+
+func _glass_box() -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
-	box.bg_color = Color(0.06, 0.08, 0.07, 0.55)
-	box.content_margin_left = 8 * ui_scale
-	box.content_margin_right = 8 * ui_scale
-	box.content_margin_top = 6 * ui_scale
-	box.content_margin_bottom = 6 * ui_scale
-	if round_right:
-		box.corner_radius_top_right = 10
-		box.corner_radius_bottom_right = 10
-	else:
-		box.corner_radius_top_left = 10
-		box.corner_radius_bottom_left = 10
+	box.bg_color = Color.TRANSPARENT
+	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+		box.set_content_margin(side, GLASS_INSET * ui_scale)
 	return box
 
 
@@ -2373,28 +2379,49 @@ func _list_button(size: int = -1, chip: bool = false) -> Button:
 	tight.content_margin_bottom = 1 * ui_scale
 	for state in ["normal", "hover", "pressed", "focus", "disabled"]:
 		b.add_theme_stylebox_override(state, tight)
-	if chip and _touch_ui():
+	if chip:
 		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
-		b.add_theme_stylebox_override("normal", _chip_box(0.10))
-		b.add_theme_stylebox_override("hover", _chip_box(0.20))
-		b.add_theme_stylebox_override("pressed", _chip_box(0.26))
+		_style_chip(b)
 	return b
 
 
-# Подложка переключателя: чуть светлее панели, со скруглением и полями под
-# палец. Яркость передаём снаружи — ею и отличаются нажатое и спокойное.
-func _chip_box(alpha: float) -> StyleBoxFlat:
-	var box := StyleBoxFlat.new()
-	box.bg_color = Color(1, 1, 1, alpha)
-	box.content_margin_left = 7 * ui_scale
-	box.content_margin_right = 7 * ui_scale
-	box.content_margin_top = 4 * ui_scale
-	box.content_margin_bottom = 4 * ui_scale
-	box.corner_radius_top_left = 4 * ui_scale
-	box.corner_radius_top_right = 4 * ui_scale
-	box.corner_radius_bottom_left = 4 * ui_scale
-	box.corner_radius_bottom_right = 4 * ui_scale
-	return box
+var _glass_material: ShaderMaterial
+
+
+func _style_chip(button: Button) -> void:
+	button.flat = false
+	for state in ["normal", "hover", "pressed", "disabled"]:
+		var box := StyleBoxFlat.new()
+		box.bg_color = Color.TRANSPARENT
+		if state == "hover":
+			box.bg_color = Color(0.78, 0.93, 0.83, 0.15)
+		elif state == "pressed":
+			box.bg_color = Color(0.78, 0.93, 0.83, 0.27)
+		box.set_corner_radius_all(7 * ui_scale)
+		box.content_margin_left = 6 * ui_scale
+		box.content_margin_right = 6 * ui_scale
+		box.content_margin_top = 3 * ui_scale
+		box.content_margin_bottom = 3 * ui_scale
+		button.add_theme_stylebox_override(state, box)
+
+
+func _glass_panel(panel: PanelContainer) -> void:
+	if _glass_material == null:
+		_glass_material = ShaderMaterial.new()
+		_glass_material.shader = preload("res://GlassPanel.gdshader")
+	var backing := Node2D.new()
+	backing.show_behind_parent = true
+	panel.add_child(backing)
+	var glass := ColorRect.new()
+	glass.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	glass.material = _glass_material
+	backing.add_child(glass)
+	var fit := func():
+		glass.size = panel.size
+		glass.set_instance_shader_parameter("panel_size", panel.size)
+		glass.set_instance_shader_parameter("ui_scale", float(ui_scale))
+	panel.resized.connect(fit)
+	fit.call()
 
 
 # =============================================================================
@@ -2414,7 +2441,7 @@ func _chip_box(alpha: float) -> StyleBoxFlat:
 # Состояние живёт в `menu_open` и ПЕРЕЖИВАЕТ ПЕРЕСБОРКУ ПАНЕЛЕЙ: её делает
 # всякое изменение размера окна, и свёрнутое меню не должно от этого
 # разворачиваться само.
-var menu_open: Dictionary = {"tools": true, "time": true, "hint": true, "story": true}
+var menu_open: Dictionary = {"tools": true, "time": true, "hint": false, "story": false}
 var menu_bodies: Dictionary = {}      # ключ меню -> та часть, что прячется
 var menu_folds: Dictionary = {}       # ключ меню -> его значок
 var menu_titles: Dictionary = {}      # ключ меню -> подпись рядом со значком
@@ -2476,10 +2503,7 @@ func _icon_button(key: String) -> Button:
 		b.add_theme_stylebox_override(state, tight)
 	# На стекле у значка должна быть подложка: сам по себе он слишком мелок,
 	# чтобы по нему целиться пальцем, и не выглядит нажимаемым.
-	if _touch_ui():
-		b.add_theme_stylebox_override("normal", _chip_box(0.10))
-		b.add_theme_stylebox_override("hover", _chip_box(0.20))
-		b.add_theme_stylebox_override("pressed", _chip_box(0.26))
+	_style_chip(b)
 	b.pressed.connect(_toggle_menu.bind(key))
 	menu_folds[key] = b
 	return b
@@ -2490,24 +2514,23 @@ func _toggle_menu(key: String) -> void:
 	menu_open[key] = open
 	if key == "hint":
 		_setup_hint()
-		story.place()
 		return
 	var body = menu_bodies.get(key)
 	if body is Control:
 		body.visible = open
 	var title = menu_titles.get(key)
-	if title is Control:
+	if title is Control and key != "story":
 		title.visible = open
 	var fold = menu_folds.get(key)
 	if fold is Button:
 		fold.icon = _icon_texture("fold" if open
 			else String(MENU_ICON.get(key, "bars")), ui_scale)
 		fold.tooltip_text = "Свернуть меню до значка" if open else "Развернуть меню"
-	story.refit()
 
 
 func _setup_toolbar() -> void:
 	var layer := CanvasLayer.new()
+	layer.visible = not photo_mode
 	if _menu_probe:
 		layer.offset = Vector2(-100000.0, 0.0)
 	add_child(layer)
@@ -2515,24 +2538,25 @@ func _setup_toolbar() -> void:
 
 	var panel := PanelContainer.new()
 	toolbar_panel = panel
-	panel.add_theme_stylebox_override("panel", _panel_box(true))
-	panel.anchor_top = 1.0
-	panel.anchor_bottom = 1.0
-	panel.offset_left = 12
-	panel.offset_bottom = -12
-	panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	panel.grow_horizontal = Control.GROW_DIRECTION_END
-	layer.add_child(panel)
+	panel.add_theme_stylebox_override("panel", _glass_box())
+	_glass_panel(panel)
+	var dock := VBoxContainer.new()
+	dock.anchor_bottom = 1.0
+	dock.offset_left = 12
+	dock.offset_bottom = -12
+	dock.alignment = BoxContainer.ALIGNMENT_END
+	dock.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(dock)
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	dock.add_child(panel)
 
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 0)
 	panel.add_child(column)
 
-	# ЗНАЧОК СВОРАЧИВАНИЯ — первой строкой и у правого края: панель растёт снизу
-	# вверх от нижнего угла экрана, и свёрнутая остаётся ровно там, где значок
-	# был до этого.
 	var fold_row := HBoxContainer.new()
 	fold_row.alignment = BoxContainer.ALIGNMENT_END
+	fold_row.add_theme_constant_override("separation", 4 * ui_scale)
 	column.add_child(fold_row)
 	fold_row.add_child(_icon_button("tools"))
 
@@ -2544,21 +2568,32 @@ func _setup_toolbar() -> void:
 	# Дальше всё меню кладётся ВНУТРЬ сворачиваемой части, а не в саму колонку.
 	column = fold_body
 
-	# Три пункта верхнего уровня. Ярусы растительности вложены внутрь одного
-	# из них — иначе список занимал бы полэкрана.
+	var sections := VBoxContainer.new()
+	sections.add_theme_constant_override("separation", 6 * ui_scale)
+	column.add_child(sections)
 	for group in PlantsData.GROUPS:
 		var g: int = group["key"]
 		if g in HIDDEN_GROUPS:
 			continue
 		if _story_menu() and not _story_has_any(group["tiers"]):
 			continue
+		var section := VBoxContainer.new()
+		section.add_theme_constant_override("separation", 0)
+		sections.add_child(section)
 		var head := _list_button()
 		head.pressed.connect(_toggle_group.bind(g))
-		column.add_child(head)
+		if group_headers.is_empty():
+			head.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			head.visible = fold_body.visible
+			fold_row.add_child(head)
+			fold_row.move_child(head, 0)
+			menu_titles["tools"] = head
+		else:
+			section.add_child(head)
 
 		var body := VBoxContainer.new()
 		body.add_theme_constant_override("separation", 0)
-		column.add_child(body)
+		section.add_child(body)
 
 		var tiers: Array = group["tiers"]
 		var single: bool = tiers.size() == 1
@@ -2572,7 +2607,7 @@ func _setup_toolbar() -> void:
 				continue
 			if not single:
 				# Внутри «Растений» ярусы остаются отдельными подпунктами.
-				var sub := _list_button(UI_FONT_SMALL)
+				var sub := _list_button(UI_FONT - 1)
 				sub.pressed.connect(_toggle_branch.bind(t))
 				sub.tooltip_text = String(PlantsData.tier_info(t)["hint"])
 				body.add_child(sub)
@@ -2587,15 +2622,16 @@ func _setup_toolbar() -> void:
 
 			var ids := PlantsData.of_tier(t)
 			for id in ids:
-				if _story_menu() and not story.allows(id):
+				if id == "smooth" or (_story_menu() and not story.allows(id)):
 					continue
-				var button := _list_button()
+				var button := _list_button(UI_FONT - (1 if single else 2), _story_menu())
+				button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 				button.pressed.connect(_select_tool.bind(id))
 				items.add_child(button)
 				tool_buttons[id] = button
 			if ids.is_empty():
 				var empty := Label.new()
-				empty.text = "   пока пусто"
+				empty.text = "пока пусто"
 				empty.modulate = Color(1, 1, 1, 0.35)
 				empty.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
 				items.add_child(empty)
@@ -2603,6 +2639,13 @@ func _setup_toolbar() -> void:
 		group_headers[g] = head
 		group_boxes[g] = body
 		group_open[g] = true
+
+	if not _story_menu() or story.allows("grow"):
+		var grow := _list_button(UI_FONT, _story_menu())
+		grow.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		grow.pressed.connect(_select_tool.bind("grow"))
+		sections.add_child(grow)
+		tool_buttons["grow"] = grow
 
 	var gap := Control.new()
 	gap.custom_minimum_size = Vector2(0, 6)
@@ -2612,7 +2655,7 @@ func _setup_toolbar() -> void:
 	# уточняет размах. С пальца иначе никак — Shift на стекле не нажмёшь.
 	var mode_row := HBoxContainer.new()
 	mode_row.add_theme_constant_override("separation", _chip_gap())
-	mode_row.visible = not _story_menu()
+	mode_row.visible = not _story_menu() or story.allows("smooth")
 	column.add_child(mode_row)
 	var mode_title := Label.new()
 	mode_title.text = "режим "
@@ -2621,7 +2664,8 @@ func _setup_toolbar() -> void:
 	mode_row.add_child(mode_title)
 	for m in MODES:
 		var mb := _list_button(UI_FONT_SMALL, true)
-		mb.pressed.connect(_set_erase_mode.bind(bool(m["erase"])))
+		mb.visible = not _story_menu() or m["id"] == "smooth"
+		mb.pressed.connect(_set_brush_mode.bind(String(m["id"])))
 		mode_row.add_child(mb)
 		mode_buttons.append(mb)
 
@@ -2735,8 +2779,9 @@ func _save_shot() -> String:
 	await RenderingServer.frame_post_draw
 	var img: Image = get_viewport().get_texture().get_image()
 	for node in hidden:
-		node.visible = true
-	frame_node.visible = cursor_was
+		if is_instance_valid(node) and not node.is_queued_for_deletion():
+			node.visible = not photo_mode
+	frame_node.visible = cursor_was and not photo_mode
 	if img == null:
 		return "не вышло"
 	var t: Dictionary = Time.get_datetime_dict_from_system()
@@ -2758,7 +2803,8 @@ func _save_shot() -> String:
 func _setup_time_panel(layer: CanvasLayer) -> void:
 	var panel := PanelContainer.new()
 	time_panel = panel
-	panel.add_theme_stylebox_override("panel", _panel_box(false))
+	panel.add_theme_stylebox_override("panel", _glass_box())
+	_glass_panel(panel)
 	panel.anchor_left = 1.0
 	panel.anchor_right = 1.0
 	panel.anchor_top = 1.0
@@ -2803,77 +2849,6 @@ func _setup_time_panel(layer: CanvasLayer) -> void:
 		sb.pressed.connect(_set_time_scale.bind(i))
 		row.add_child(sb)
 		speed_buttons.append(sb)
-
-	# СОХРАНИТЬ ПРОГРЕСС — РУКОЙ, И ТОЛЬКО РУКОЙ (решение пользователя
-	# 2026-09-01: «добавь кнопку „сохранить прогресс“; если она не нажата — не
-	# сохраняй»). Сам по себе сад больше не пишется ни разу: ни по таймеру, ни
-	# после мазка, ни при закрытии окна. Зато и не портится: пробуешь что
-	# угодно, а вернуться всегда есть куда.
-	var save_btn := _list_button(-1, true)
-	save_btn.visible = not story.active()
-	save_btn.text = " сохранить "
-	save_btn.tooltip_text = "Записать сад на диск. Само по себе не сохраняется"
-	save_btn.pressed.connect(func():
-		var was: bool = _game_on
-		_game_on = true
-		_save_garden()
-		_game_on = was
-		save_btn.text = " записано "
-		# ПОДПИСЬ ВОЗВРАЩАЕТ САМА КНОПКА (`set_text`), а не лямбда. Панель может
-		# пересобраться раньше срока — лямбда потащила бы за собой мёртвую
-		# кнопку и движок ругался бы в отладчик; у подписки на метод связь
-		# рвётся вместе с кнопкой, сама собой.
-		get_tree().create_timer(2.0).timeout.connect(
-			save_btn.set_text.bind(" сохранить ")))
-	row.add_child(save_btn)
-
-	# СНИМОК ЭКРАНА — отдельной кнопкой (решение пользователя 2026-09-01,
-	# «критически важно для демо»). Кадр кладётся В ПАПКУ ИЗОБРАЖЕНИЙ
-	# пользователя, а не в user:// — из user:// его в демо никто не достанет.
-	var shot_btn := _list_button(-1, true)
-	shot_btn.text = " снимок "
-	shot_btn.tooltip_text = "Сохранить кадр в папку «Изображения»"
-	shot_btn.pressed.connect(func():
-		var mark: String = await _save_shot()
-		shot_btn.text = " %s " % mark
-		get_tree().create_timer(2.5).timeout.connect(
-			shot_btn.set_text.bind(" снимок ")))
-	row.add_child(shot_btn)
-
-	# НАЧАТЬ ЗАНОВО. Стирает сохранённый сад и перечитывает сцену. Действие
-	# необратимое, поэтому кнопка переспрашивает сама: первое нажатие меняет
-	# подпись на «точно?», второе в ближайшие три секунды — выполняет.
-	var rb := _list_button(-1, true)
-	rb.visible = not story.active()
-	rb.text = " заново "
-	rb.tooltip_text = "Стереть сад и начать остров заново"
-	var armed: Array = [0.0]
-	rb.pressed.connect(func():
-		var now: float = float(Time.get_ticks_msec()) / 1000.0
-		if now - armed[0] < 3.0:
-			_reset_garden()
-		else:
-			armed[0] = now
-			rb.text = " точно? "
-			get_tree().create_timer(3.0).timeout.connect(
-				rb.set_text.bind(" заново ")))
-	row.add_child(rb)
-
-	var nb := _list_button(-1, true)
-	nb.visible = not story.active()
-	nb.text = " новый остров "
-	nb.tooltip_text = "Случайное зерно: другой остров той же породы. Сад стирается"
-	var armed_n: Array = [0.0]
-	nb.pressed.connect(func():
-		var now: float = float(Time.get_ticks_msec()) / 1000.0
-		if now - armed_n[0] < 3.0:
-			_new_island()
-		else:
-			armed_n[0] = now
-			nb.text = " точно? "
-			get_tree().create_timer(3.0).timeout.connect(
-				nb.set_text.bind(" новый остров ")))
-	row.add_child(nb)
 
 	# ПОГОДА — СВОЕЙ СТРОКОЙ (её решение 15.09.2026: «выбирает игрок»). Выбранная
 	# держится, пока её не сменят; смена идёт сама, за четыре секунды.
@@ -2980,15 +2955,6 @@ func _toggle_branch(tier: int) -> void:
 func _select_tool(id: String) -> void:
 	current_tool = id
 	frame_id = ""
-	# КИСТЬ УХОДА САМА ОСТАНАВЛИВАЕТ ВРЕМЯ. Она работает только при стоящем
-	# времени (её решение), а время по умолчанию идёт — и выбравший «Рост»
-	# игрок вёл кистью по мху, не получая НИЧЕГО и без единого объяснения.
-	# Молчащая кисть читается поломкой; пусть выбор инструмента сам приводит
-	# мир в то состояние, в котором инструмент работает.
-	if PlantsData.is_care(id) and not is_zero_approx(time_scale):
-		time_scale = 0.0
-		if plants != null:
-			plants.time_scale = 0.0
 	_refresh_toolbar()
 
 
@@ -3047,10 +3013,17 @@ func _set_blur_brush(width: int) -> void:
 	_refresh_toolbar()
 
 
-func _set_erase_mode(on: bool) -> void:
-	erase_mode = on
-	frame_id = ""            # подсветка показывает ту кисть, которой сейчас работают
-	_refresh_toolbar()
+func _set_brush_mode(mode: String) -> void:
+	erase_mode = mode == "erase"
+	if mode == "smooth":
+		if current_tool != "smooth":
+			tool_before_blur = current_tool
+		_select_tool("smooth")
+	elif current_tool == "smooth":
+		_select_tool(tool_before_blur)
+	else:
+		frame_id = ""
+		_refresh_toolbar()
 
 
 func _refresh_toolbar() -> void:
@@ -3086,26 +3059,24 @@ func _refresh_toolbar() -> void:
 		var blurring: bool = blur_brush == int(BRUSHES[i]["width"])
 		blur_buttons[i].text = "[%s]" % BRUSHES[i]["label"] if blurring else " %s " % BRUSHES[i]["label"]
 		blur_buttons[i].modulate = Color(1, 1, 1, 1.0 if blurring else 0.5)
+	var active_mode := "smooth" if current_tool == "smooth" else ("erase" if erase_mode else "place")
 	for i in range(MODES.size()):
-		var now: bool = erase_mode == bool(MODES[i]["erase"])
+		var now: bool = active_mode == MODES[i]["id"]
 		mode_buttons[i].text = "[%s]" % MODES[i]["label"] if now else " %s " % MODES[i]["label"]
 		mode_buttons[i].modulate = Color(1, 1, 1, 1.0 if now else 0.5)
-	# Отступы задаём НЕ пробелами, а самой строкой из знака и названия: пробелы
-	# считаются по ширине шрифта и на мелком кегле разъезжаются.
 	for group in PlantsData.GROUPS:
 		var g: int = group["key"]
 		if g in HIDDEN_GROUPS or not group_headers.has(g):
 			continue
 		var open: bool = group_open[g]
-		# Номер оставляем: по нему раздел сворачивается с клавиатуры.
-		group_headers[g].text = "%s %d %s" % ["-" if open else "+", g, group["name"]]
+		group_headers[g].text = "[%s] %s" % ["-" if open else "+", group["name"]]
 		group_boxes[g].visible = open
 		for t in group["tiers"]:
 			if not branch_boxes.has(t):
 				continue             # пустой ярус в панель не заводился
 			var info := PlantsData.tier_info(t)
 			if branch_headers.has(t):
-				branch_headers[t].text = "  %s %s" % [
+				branch_headers[t].text = "%s %s" % [
 					"-" if branch_open[t] else "+", info["name"]]
 			branch_boxes[t].visible = branch_open[t] or not branch_headers.has(t)
 	# ЗНАЧКИ СПИСКА — ТОЛЬКО ИЗ ASCII. Прежде тут стояли ▾ ▸ ● ○, и встроенный
@@ -3113,17 +3084,10 @@ func _refresh_toolbar() -> void:
 	# внутри — те самые «прямоугольники с двумя цифрами и двумя буквами». Свой
 	# шрифт ради четырёх значков в демо тащить незачем.
 	for id in tool_buttons:
-		var mark := "*" if id == current_tool else " "
 		var tool_name: String = PlantsData.ITEMS[id]["name"]
 		if _story_menu() and story.level.get("stock", {}).has(id):
 			tool_name += " ×%d" % int(story.stock.get(id, story.level["stock"][id]))
-		tool_buttons[id].text = "   %s %s" % [mark, tool_name]
-		# УХОД ПРИТУШЕН, ПОКА ИДЁТ ВРЕМЯ. Кисть стимуляции работает только при
-		# «стоп» (решение пользователя), а молчащий без объяснения пункт читается
-		# поломкой: игрок водит кистью и не понимает, почему ничего нет.
-		if PlantsData.is_care(id):
-			tool_buttons[id].modulate = Color(1, 1, 1,
-				1.0 if is_zero_approx(time_scale) else 0.35)
+		tool_buttons[id].text = tool_name + " *" if id == current_tool else tool_name
 	story.refresh()
 
 
@@ -3163,13 +3127,13 @@ func _update_frame_spot() -> void:
 var hint_layer: CanvasLayer
 var hint_label: Label
 var build_label: Label
-var hint_bottom: int = 0
 var head_bottom: int = 0
 
 func _setup_hint() -> void:
 	if hint_layer != null:
 		hint_layer.queue_free()
 	hint_layer = CanvasLayer.new()
+	hint_layer.visible = not photo_mode
 	add_child(hint_layer)
 	var layer := hint_layer
 	# ЗНАЧОК СВОРАЧИВАНИЯ — в самом углу, а подсказка отодвигается вправо на его
@@ -3181,7 +3145,7 @@ func _setup_hint() -> void:
 	# РАЗМЕР ЗАДАЁМ ЯВНО: этот значок лежит прямо на слое, а не в контейнере, и
 	# без этого остался бы нулевым — то есть невидимым и ненажимаемым.
 	fold.reset_size()
-	var shift: int = 18 * ui_scale     # ширина значка с полями
+	var shift: int = ceili(fold.size.x) + 4 * ui_scale     # ширина значка с полями
 	var label := Label.new()
 	label.visible = open_hint
 	# На стекле подсказка ДРУГАЯ, а не та же вдвое крупнее: четыре мышиные
@@ -3193,7 +3157,7 @@ func _setup_hint() -> void:
 		# руки и на редком, и на плотном экране одинаково.
 		label.add_theme_font_size_override("font_size", 11 * ui_scale)
 	else:
-		label.text = "ЛКМ — поставить · Shift + ЛКМ или 2-я боковая — убрать (обе держатся)\n1-я боковая / Ctrl+Z — отменить (мазок кистью снимается целиком)\nПКМ — вращать · средняя — двигать · Shift + средняя или PgUp/PgDn — выше и ниже · колесо — приближение\nЦифры 1-3 — свернуть раздел · режим, ширина кисти и снятия — в панели слева"
+		label.text = "ЛКМ — поставить · Shift + ЛКМ — убрать\nCtrl+Z — отменить · колесо — приблизить\nПКМ — вращать · удерживать колёсико — двигать\nНажать колёсико — фоторежим\nShift + колёсико или PgUp/PgDn — выше и ниже"
 		# КЕГЛЬ ПОДСКАЗКИ — ТОТ ЖЕ, ЧТО У ПАНЕЛИ. Плотность экрана тут не
 		# угадываем (на внешних мониторах она врёт): подсказка пересобирается
 		# после ужатия меню и берёт готовый `ui_scale` — один размер на весь
@@ -3206,8 +3170,7 @@ func _setup_hint() -> void:
 	label.add_theme_constant_override("outline_size", 4)
 	layer.add_child(label)
 	hint_label = label
-	hint_bottom = int(label.position.y + label.get_combined_minimum_size().y) if open_hint \
-		else int(fold.position.y + fold.size.y)
+	var hint_bottom := ceili(label.position.y + label.get_combined_minimum_size().y)
 
 	# Пока остров достраивается, честно показываем, сколько уже готово.
 	fill_label = Label.new()
@@ -3248,12 +3211,11 @@ func _setup_hint() -> void:
 	build.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	layer.add_child(build)
 	var build_size: Vector2 = build.get_combined_minimum_size()
-	var hint_right: float = label.position.x + label.get_combined_minimum_size().x \
-		if open_hint else 0.0
+	var hint_right: float = label.position.x + label.get_combined_minimum_size().x
 	if hint_right + 12.0 * hint_px > get_viewport().get_visible_rect().size.x \
 			- 16.0 * hint_px - build_size.x:
 		build.offset_top = hint_bottom + 4 * hint_px
-	head_bottom = maxi(hint_bottom, int(build.offset_top + build_size.y))
+	head_bottom = ceili(build.offset_top + build_size.y)
 
 
 # --- Ввод --------------------------------------------------------------------
@@ -3363,12 +3325,43 @@ func _hold_tick(delta: float) -> void:
 
 
 
+func _toggle_photo_mode() -> void:
+	photo_mode = not photo_mode
+	if photo_mode:
+		held = false
+		_hold_button = -1
+		_close_group()
+		_tap_time = -10.0
+		frame_node.hide()
+	for layer in [toolbar_layer, hint_layer, story._talk_layer]:
+		if is_instance_valid(layer):
+			layer.visible = not photo_mode
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_MIDDLE:
+		if event.pressed:
+			panning = true
+			_middle_origin = event.position
+			_middle_started = Time.get_ticks_msec()
+			_middle_dragged = false
+		else:
+			if panning and not _middle_dragged and not event.shift_pressed \
+					and event.position.distance_squared_to(_middle_origin) < 16.0 \
+					and Time.get_ticks_msec() - _middle_started < 350:
+				_toggle_photo_mode()
+			panning = false
+		get_viewport().set_input_as_handled()
+	elif event is InputEventMouseMotion and panning:
+		_middle_dragged = _middle_dragged or event.position.distance_squared_to(_middle_origin) >= 16.0
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_RIGHT:
 			orbiting = event.pressed
-		elif event.button_index == MOUSE_BUTTON_MIDDLE:
-			panning = event.pressed
+		elif photo_mode and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_XBUTTON1, MOUSE_BUTTON_XBUTTON2]:
+			return
 		elif event.button_index == MOUSE_BUTTON_LEFT and _plant_tap(event):
 			pass                # растение на стекле сажают двойным нажатием
 		elif event.button_index == MOUSE_BUTTON_LEFT:
@@ -3394,7 +3387,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			target_yaw -= event.relative.x * ORBIT_SENS
 			target_pitch = clampf(target_pitch - event.relative.y * ORBIT_SENS,
 				PITCH_LOW, PITCH_HIGH)
-		elif panning:
+		elif panning and _middle_dragged:
 			# СО SHIFT СРЕДНЯЯ КНОПКА ВОДИТ ВВЕРХ И ВНИЗ, а не вперёд и вбок.
 			# Отдельной кнопки под это нет, а движение то же самое — «двигать
 			# камеру», только по третьей оси.
@@ -3410,9 +3403,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventScreenTouch or event is InputEventScreenDrag:
 		_touch_input(event)
 	elif event is InputEventKey and event.pressed:
-		if event.keycode == KEY_Z and event.ctrl_pressed:
+		if not photo_mode and event.keycode == KEY_Z and event.ctrl_pressed:
 			_undo()
-		elif event.keycode >= KEY_1 and event.keycode <= KEY_4:
+		elif not photo_mode and event.keycode >= KEY_1 and event.keycode <= KEY_3:
 			_toggle_group(event.keycode - KEY_1 + 1)
 		elif event.keycode == KEY_PAGEUP:
 			target_pivot.y = clampf(target_pivot.y + KEY_LIFT, LIFT_LOW, LIFT_HIGH)
@@ -7126,6 +7119,117 @@ func _meet_report() -> void:
 	print(line)
 
 
+# СТЕНД ВСТРЕЧИ МХА С МАКОМ НА СВОБОДНОМ ОСТРОВЕ (её кадр 13.11.2026: «мох вплотную
+# к маку, но нет ни одного их гибрида»). Мак сажается рукой, вокруг него — кольцо мха
+# на `--gap` метрах, растут вместе полторы минуты временем мира, как в песочнице.
+# Печатает касания, рождения и причины отказов, а в конце — сколько кочек мха
+# стоят у взрослого мака в мерке касания: столько пар СЕЙЧАС сошлось бы, спроси их.
+func _meet_poppy_stand(args: PackedStringArray) -> void:
+	var gaps: Array = [0.6, 1.2, 2.0]
+	if _arg_num(args, "--gap", -1.0) > 0.0:
+		gaps = [_arg_num(args, "--gap", 1.0)]
+	var sows: int = int(_arg_num(args, "--sows", 3.0))
+	var secs: float = _arg_num(args, "--secs", 90.0)
+	# ЕЁ ОСТРОВ: `--seed=` её зерна и `--scene=rocks` — скалы, как в песочнице.
+	scene_id = _arg_word(args, "--scene", "bare")
+	if scene_id != "bare":
+		_seed_scene()
+	# КАКАЯ ДОЛЯ ЗЕМЛИ ОТКРЫТА для маха: сетка через метр по всему острову.
+	var cells := 0
+	var open_n := 0
+	var shady := 0
+	var spots: Array = []
+	var span: int = int(island_radius)
+	for ix in range(-span, span + 1):
+		for iz in range(-span, span + 1):
+			var g: Vector3 = _ground_at(float(ix), float(iz))
+			if g == Vector3.ZERO:
+				continue
+			var s: Dictionary = grid.calm_surface_near(g)
+			if s.is_empty() or Vector3(s["nrm"]).y < 0.82:
+				continue
+			cells += 1
+			if plants._shade({"cell": s["cell"], "nrm": s["nrm"]}) > 0.25:
+				shady += 1
+			elif plants.shut_at(Vector3(s["pos"])) > plants.OPEN_SHUT:
+				pass
+			else:
+				open_n += 1
+			if ix % 5 == 0 and iz % 5 == 0 and Vector2(ix, iz).length() < island_radius * 0.6:
+				spots.append(Vector3(s["pos"]))
+	print("Мох у мака: остров ", world_seed, " сцена ", scene_id, ": ровной земли (где сядет мак) ",
+		cells, " точек, открытой для маха ", open_n, " (",
+		snappedf(100.0 * float(open_n) / maxf(1.0, float(cells)), 0.1), "%), в тени ", shady)
+	var total_born := 0
+	var total_runs := 0
+	var where: int = int(_arg_num(args, "--spots", 0.0))
+	if where > 0:
+		gaps = [1.2]
+		sows = mini(where, spots.size())
+	for gap in gaps:
+		for sow in range(sows):
+			plants._rng.seed = 20261113 + sow * 7 + int(float(gap) * 100.0)
+			for pid in plants.patches.keys():
+				plants.remove_at(pid)
+			plants.flush_now()
+			plants.met_why.clear()
+			var was: Vector3i = plants.meet_stats()
+			var at: Vector3 = _test_spot() if where <= 0 \
+				else Vector3(spots[(sow * 7) % spots.size()])
+			if where > 0:
+				print("Мох у мака: место ", at.snapped(Vector3.ONE * 0.1), ", закрытость ",
+					snappedf(plants.shut_at(at), 0.1), "°")
+			var pop: int = plants.plant_at(at, "poppy")
+			var seeded := 0
+			for i in range(6):
+				var a: float = TAU * (float(i) + 0.5 * float(sow)) / 6.0
+				var p: Vector3 = at + Vector3(cos(a), 0.0, sin(a)) * float(gap)
+				var g: Vector3 = _ground_at(p.x, p.z)
+				if "--mature" in args and pop >= 0:
+					var centre: Vector3 = plants.patches[pop]["pos"]
+					g = grid.calm_surface_near(centre + p - at).get("pos", Vector3.ZERO)
+				if g != Vector3.ZERO and plants.plant_at(g, "moss") >= 0:
+					seeded += 1
+			if "--mature" in args:
+				for parent in plants.patches.values():
+					parent["m"] = 1.0
+					parent["lived"] = plants._state_span(parent, PlantsData.ITEMS[parent["id"]])
+				plants._live.clear()
+			var first_born := -1.0
+			for k in range(int(secs / plants.TICK)):
+				plants._tick(plants.TICK)
+				if first_born < 0.0 and _plant_count("mosspoppy") > 0:
+					first_born = float(k + 1) * plants.TICK
+			var met: Vector3i = plants.meet_stats() - was
+			var near: Vector3i = plants.meet_pairs_now("moss", "poppy")
+			var born: int = _plant_count("mosspoppy")
+			if "--mature" in args:
+				var outside := 0
+				for tuft in plants.patches.values():
+					if tuft["id"] != "mosspoppy":
+						continue
+					var covered := false
+					for bush in plants.patches.values():
+						if bush["id"] == "poppy" and Vector3(tuft["pos"]).distance_to(bush["pos"]) <= plants._space_of(PlantsData.ITEMS["poppy"], bush["bulk"], false).y:
+							covered = true
+							break
+					if not covered:
+						outside += 1
+				print("После роста родителей: маха ", born, ", за пределами куста ", outside)
+			total_runs += 1
+			if born > 0:
+				total_born += 1
+			print("Мох у мака: зазор ", gap, " м, посев ", sow, ": мак ",
+				"посажен" if pop >= 0 else "НЕ ПОСАЖЕН", ", кустов ", _plant_count("poppy"),
+				", мха посеяно ", seeded, " → ", _plant_count("moss"), " кочек; касаний ",
+				met.x, ", рождений ", met.y, ", отказов ", met.z, " ", plants.met_why,
+				"; маха ", born, " кочек", (" (первый на %.1f с)" % first_born)
+				if first_born >= 0.0 else "",
+				"; в конце кочек у мака в мерке касания ", near.x, ", из них спроси их",
+				" сейчас — отказ «тесно» ", near.y, ", «место не открытое» ", near.z)
+	print("Мох у мака: мах родился в ", total_born, " прогонах из ", total_runs)
+
+
 # СТЕНД ВСТРЕЧИ: НАРОЧНО СВОДИМ ЛОЗУ С МХОМ.
 #
 # Зачем он есть. В обычном саду стык — дело случая, и по нулям в строке выше не
@@ -7551,18 +7655,37 @@ func _zoom_ground_dist() -> float:
 	return -1.0 if result.is_empty() else eye.distance_to(result.position)
 
 
-func _ui_check() -> void:
+func _ui_check_press(button: Button) -> void:
+	var at := button.get_global_rect().get_center()
+	for down in [true, false]:
+		if _ui_check_touch:
+			var touch := InputEventScreenTouch.new()
+			touch.position = at
+			touch.pressed = down
+			Input.parse_input_event(touch)
+			Input.flush_buffered_events()
+		else:
+			_ui_check_mouse(MOUSE_BUTTON_LEFT, at, down)
+
+
+func _ui_check(touch: bool) -> void:
+	_ui_check_touch = touch
 	get_viewport().size_changed.disconnect(_on_window_resized)
-	for size in [Vector2i(1152, 648), Vector2i(1366, 768), Vector2i(1920, 1080),
-			Vector2i(900, 600)]:
+	var sizes := [Vector2i(1280, 720), Vector2i(1920, 1080), Vector2i(2560, 1600),
+		Vector2i(720, 1280)] if touch else [Vector2i(1152, 648), Vector2i(1366, 768),
+		Vector2i(1920, 1080), Vector2i(900, 600), Vector2i(2560, 1440)]
+	print("Проверка ввода: ", "сенсорный экран" if touch else "мышь")
+	for size in sizes:
 		get_window().size = size
 		await get_tree().process_frame
 		var view: Vector2 = get_viewport().get_visible_rect().size
 		var scales: Array = []
 		var crossed: Array = []
+		var shifted := 0
 		for mode in ["свободный", "сюжетный", "свёрнутый"]:
 			story.use_level("meet" if mode == "сюжетный" else "")
 			menu_open["tools"] = mode != "свёрнутый"
+			menu_open["story"] = mode != "свёрнутый"
 			ui_scale = _screen_ui_scale()
 			await _fit_menu()
 			if mode == "сюжетный":
@@ -7571,6 +7694,21 @@ func _ui_check() -> void:
 			await get_tree().process_frame
 			await get_tree().process_frame
 			scales.append(ui_scale)
+			var panel_before: Rect2 = story.panel_rect()
+			var build_before := build_label.get_global_rect()
+			_toggle_menu("hint")
+			await get_tree().process_frame
+			shifted += int(panel_before != story.panel_rect())
+			shifted += int(build_before != build_label.get_global_rect())
+			_toggle_menu("hint")
+			if mode == "сюжетный":
+				var talk_before: Rect2 = story.talk_rect()
+				for key in ["tools", "time", "story"]:
+					_toggle_menu(key)
+					await get_tree().process_frame
+					shifted += int(talk_before != story.talk_rect())
+					_toggle_menu(key)
+			await get_tree().process_frame
 			var build_size: Vector2 = build_label.get_combined_minimum_size()
 			var rects: Dictionary = {
 				"подсказка": Rect2(hint_label.position, hint_label.get_combined_minimum_size()),
@@ -7582,7 +7720,88 @@ func _ui_check() -> void:
 			}
 			if mode == "сюжетный":
 				rects["разговор"] = story.talk_rect()
+				var story_body: VBoxContainer = menu_bodies["story"]
+				var levels: VBoxContainer = story_body.get_node("LevelList")
+				var toggle: Button = story_body.get_node("LevelsToggle")
+				var closed_before := not levels.visible
+				_ui_check_press(toggle)
+				await get_tree().process_frame
+				await get_tree().process_frame
+				var expanded: Rect2 = story.panel_rect()
+				if not is_equal_approx(expanded.end.x, view.x - 12.0):
+					push_error("Раскрытый список уровней сдвинул правый край меню")
+				var count := levels.get_child_count() if levels.is_visible_in_tree() else 0
+				for key in rects:
+					if key != "панель острова" and expanded.intersects(rects[key]):
+						crossed.append("раскрытые уровни и %s" % key)
+				_ui_check_press(toggle)
+				print("Уровни: скрыты при старте ", closed_before, "; раскрыто ", count,
+					"; свёрнуты после нажатия ", not levels.visible)
 				story._talk_close()
+			if mode == "свободный":
+				var first: Button = menu_titles["tools"]
+				var fold: Button = menu_folds["tools"]
+				var first_rect := first.get_global_rect()
+				var fold_rect := fold.get_global_rect()
+				var aligned := first_rect.position.y == fold_rect.position.y
+				aligned = aligned and first_rect.end.x <= fold_rect.position.x
+				var branch: Button = branch_headers.values()[0]
+				var signs := first.text.begins_with("[-] ") and branch.text.begins_with("- ")
+				_ui_check_press(first)
+				var group_closed := first.text.begins_with("[+] ")
+				_ui_check_press(first)
+				_ui_check_press(fold)
+				await get_tree().process_frame
+				await get_tree().process_frame
+				var header_hidden := not first.visible
+				_ui_check_press(fold)
+				await get_tree().process_frame
+				await get_tree().process_frame
+				var tools_ok := aligned and signs and group_closed and header_hidden and first.visible
+				print("Первая строка инструментов: ", tools_ok, "; зазор до значка ",
+					fold_rect.position.x - first_rect.end.x)
+				if not tools_ok:
+					push_error("Заголовок и значок панели инструментов не прошли проверку")
+				var start_tool := current_tool
+				_ui_check_press(tool_buttons["ground"])
+				_ui_check_press(mode_buttons[2])
+				var blur_chosen := current_tool == "smooth" and not tool_buttons.has("smooth")
+				_ui_check_press(mode_buttons[1])
+				var previous_restored := current_tool == "ground" and erase_mode
+				print("Размывание в строке режимов: ", blur_chosen,
+					"; «снять» вернуло землю: ", previous_restored)
+				if not blur_chosen or not previous_restored:
+					push_error("Размывание не переключилось через строку режимов")
+				var previous_speed := time_scale
+				_ui_check_press(tool_buttons["grow"])
+				var grow_chosen := current_tool == "grow" and time_scale == previous_speed
+				print("«Рост» выбирается без остановки времени: ", grow_chosen)
+				if not grow_chosen:
+					push_error("Кнопка «Рост» не выбралась или изменила скорость времени")
+				_ui_check_press(mode_buttons[0])
+				_select_tool(start_tool)
+				var menu_expected_right := view.x - 12.0
+				var expanded_rect: Rect2 = story.panel_rect()
+				var expanded_size := expanded_rect.size
+				_ui_check_press(menu_folds["story"])
+				await get_tree().process_frame
+				await get_tree().process_frame
+				var collapsed_rect: Rect2 = story.panel_rect()
+				var collapsed_size := collapsed_rect.size
+				_ui_check_press(menu_folds["story"])
+				await get_tree().process_frame
+				await get_tree().process_frame
+				var reopened_rect: Rect2 = story.panel_rect()
+				var reopened_size := reopened_rect.size
+				var right_ok := [expanded_rect, collapsed_rect, reopened_rect].all(
+					func(rect: Rect2): return is_equal_approx(rect.end.x, menu_expected_right))
+				print("Правый край «Меню» при открытии и сворачивании: ", right_ok)
+				if not right_ok:
+					push_error("«Меню» ушло с правого края")
+				print("Размер меню: ", expanded_size, " → ", collapsed_size, " → ", reopened_size)
+				if collapsed_size.x >= expanded_size.x or collapsed_size.y >= expanded_size.y \
+						or reopened_size != expanded_size:
+					push_error("Меню не вернулось к размеру своего содержимого")
 			var names: Array = rects.keys()
 			for i in range(names.size()):
 				for j in range(i + 1, names.size()):
@@ -7592,10 +7811,59 @@ func _ui_check() -> void:
 						crossed.append("%s: %s и %s" % [mode, names[i], names[j]])
 		print("Меню при окне ", int(view.x), "×", int(view.y), ": масштаб — свободный ",
 			scales[0], ", сюжетный ", scales[1], ", со свёрнутым списком ", scales[2],
-			"; наложений ", crossed.size(),
+			"; сдвигов при открытии и закрытии ", shifted, "; наложений ", crossed.size(),
 			(" — " + ", ".join(crossed)) if not crossed.is_empty() else "")
+	if not touch:
+		await _ui_check_photo()
 	story.use_level("")
 	menu_open["tools"] = true
+	menu_open["story"] = false
+
+
+func _ui_check_photo() -> void:
+	story.use_level("meet")
+	await _fit_menu()
+	story._talk(["Проверка фоторежима."], [["дальше", story._talk_close]])
+	await get_tree().process_frame
+	var at := get_viewport().get_visible_rect().get_center()
+	frame_node.show()
+	_ui_check_mouse(MOUSE_BUTTON_MIDDLE, at, true)
+	_ui_check_mouse(MOUSE_BUTTON_MIDDLE, at, false)
+	var hidden := photo_mode and not toolbar_layer.visible and not hint_layer.visible
+	hidden = hidden and not story._talk_layer.visible and not frame_node.visible
+
+	var before := target_pivot
+	var drag := InputEventMouseMotion.new()
+	drag.relative = Vector2(30, 0)
+	drag.position = at + drag.relative
+	drag.button_mask = MOUSE_BUTTON_MASK_MIDDLE
+	_ui_check_mouse(MOUSE_BUTTON_MIDDLE, at, true)
+	get_viewport().push_input(drag)
+	_ui_check_mouse(MOUSE_BUTTON_MIDDLE, drag.position, false)
+	var moved := photo_mode and not panning and target_pivot != before
+
+	_ui_check_mouse(MOUSE_BUTTON_LEFT, at, true)
+	var locked := not held
+	_ui_check_mouse(MOUSE_BUTTON_LEFT, at, false)
+	await _fit_menu()
+	var stayed_hidden: bool = not toolbar_layer.visible and not hint_layer.visible and not story._talk_layer.visible
+
+	_ui_check_mouse(MOUSE_BUTTON_MIDDLE, at, true)
+	_ui_check_mouse(MOUSE_BUTTON_MIDDLE, at, false)
+	var restored: bool = not photo_mode and toolbar_layer.visible and hint_layer.visible and story._talk_layer.visible
+	print("Фоторежим: скрыто ", hidden, "; камера ", moved, "; кисть выключена ", locked,
+		"; после подгонки скрыто ", stayed_hidden, "; панели вернулись ", restored)
+	if not (hidden and moved and locked and stayed_hidden and restored):
+		push_error("Фоторежим не прошёл проверку мышью")
+
+
+func _ui_check_mouse(button: MouseButton, at: Vector2, down: bool) -> void:
+	var click := InputEventMouseButton.new()
+	click.button_index = button
+	click.position = at
+	click.global_position = at
+	click.pressed = down
+	get_viewport().push_input(click)
 
 
 func _story_draft_bench(args: PackedStringArray, set_ms: int) -> void:
@@ -10326,7 +10594,7 @@ func _grow_bench() -> void:
 		for pid in plants.patches.keys():
 			plants.remove_at(pid)
 		plants._rng.seed = int(s)
-		# Кисть роста работает только при стоящем времени — так же и меряем.
+		# Для сравнения с ростом от времени меряем кисть отдельно, на паузе.
 		current_tool = "grow"
 		plants.time_scale = 0.0
 		plants.plant_at(at, "vine")
@@ -10373,7 +10641,31 @@ func _grow_bench() -> void:
 			" см")
 	for pid in plants.patches.keys():
 		plants.remove_at(pid)
+	await get_tree().physics_frame
+	_check_growth_brush()
 	plants.flush_now()
+
+
+func _check_growth_brush() -> void:
+	for speed in range(SPEEDS.size()):
+		_set_time_scale(speed)
+		_select_tool("grow")
+		_seed_moss(1)
+		var points: Array = plants.patches.keys()
+		if points.size() != 1:
+			push_error("Проверка кисти: не удалось посадить мох")
+			return
+		var point: Dictionary = plants.patches[points[0]]
+		point["burst"] = 0.0
+		var at: Vector3 = point["pos"]
+		camera.global_position = at + Vector3(0, 5, 0.1)
+		camera.look_at(at)
+		_apply_at(get_viewport().get_visible_rect().get_center(), false)
+		var gift: float = point.get("burst", 0.0)
+		print("Кисть «Рост» при скорости ", time_scale, "×: добавлено %.2f с роста" % gift)
+		if gift <= 0.0 or time_scale != SPEEDS[speed]["value"]:
+			push_error("Кисть «Рост» не сработала на выбранной скорости")
+		plants.remove_at(points[0])
 
 
 func _seed_vine(id: String = "vine") -> void:
