@@ -77,6 +77,7 @@ func run(main_ref: Node3D, args: PackedStringArray) -> void:
 		["карта теней 2048 вместо 4096", 3.0, _shadow_atlas.bind(2048)],
 		["затенение щелей попроще", 3.0, _ssao_quality.bind(RenderingServer.ENV_SSAO_QUALITY_VERY_LOW)],
 		["без затенения щелей", 3.0, _toggle_ssao],
+		["без отражённого света", 3.0, _toggle_ssil],
 		["без сглаживания", 3.0, _toggle_msaa],
 		["сглаживание FXAA вместо MSAA", 3.0, _fxaa],
 		["3D в 0.75 разрешения", 3.0, _scale3d.bind(0.75)],
@@ -84,7 +85,7 @@ func run(main_ref: Node3D, args: PackedStringArray) -> void:
 		["качество «низкое»", 3.0, _quality.bind(2)],
 		["без растений", 3.0, _toggle_plants],
 		["без растений, земля одним цветом", 3.0, _plain_ground],
-		["без растений, без теней, щелей и сглаживания", 3.0, _floor],
+		["земля без теней, отражённого света, щелей и сглаживания", 3.0, _floor],
 		["общим планом, всё включено", 3.0, _wide_view],
 		["общим планом, качество «среднее»", 3.0, _quality.bind(1)],
 		["рост на выросшем саду, %d с" % int(again), again, _run_time],
@@ -315,6 +316,12 @@ func _shadow_atlas(size: int) -> Callable:
 		int(ProjectSettings.get_setting("rendering/lights_and_shadows/directional_shadow/size", 4096)), true)
 
 
+func _toggle_ssil() -> Callable:
+	var was: bool = main.sky_env.ssil_enabled
+	main.sky_env.ssil_enabled = false
+	return func(): main.sky_env.ssil_enabled = was
+
+
 func _ssao_quality(q: int) -> Callable:
 	RenderingServer.environment_set_ssao_quality(q, true, 0.5, 2, 50.0, 300.0)
 	return func(): RenderingServer.environment_set_ssao_quality(
@@ -365,6 +372,7 @@ func _floor() -> Callable:
 	main.plants.visible = false
 	main.sun.shadow_enabled = false
 	main.sky_env.ssao_enabled = false
+	var restore_ssil := _toggle_ssil()
 	var vp := get_viewport()
 	var was: Viewport.MSAA = vp.msaa_3d
 	vp.msaa_3d = Viewport.MSAA_DISABLED
@@ -372,6 +380,7 @@ func _floor() -> Callable:
 		main.plants.visible = true
 		main.sun.shadow_enabled = true
 		main.sky_env.ssao_enabled = true
+		restore_ssil.call()
 		vp.msaa_3d = was
 
 

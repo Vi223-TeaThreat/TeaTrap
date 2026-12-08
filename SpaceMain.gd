@@ -995,19 +995,20 @@ func _setup_environment() -> void:
 	sky_env.sky = sky
 	sky_env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 
-	# Затенение щелей: то, что на снимках даёт почти чёрные провалы между
-	# валунами. Это расход на кадр, а не на действие игрока — отклик не страдает.
+	# Затенение контакта у земли и между валунами.
 	sky_env.ssao_enabled = true
-	sky_env.ssao_radius = 0.65
-	sky_env.ssao_intensity = 1.3
-	sky_env.ssao_power = 1.8
-	sky_env.ssao_detail = 0.6
-	sky_env.ssao_light_affect = 0.15
+	sky_env.ssao_radius = 0.42
+	sky_env.ssao_intensity = 0.85
+	sky_env.ssao_power = 1.30
+	sky_env.ssao_detail = 0.20
+	sky_env.ssao_light_affect = 0.0
+	sky_env.ssil_radius = 1.6
+	sky_env.ssil_intensity = 0.45
 
 	# Дымка: дальние обрывы бледнеют, глубина читается. Густота и цвет — погоды.
 	sky_env.fog_enabled = true
 
-	sky_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	sky_env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	sky_env.adjustment_enabled = true
 
 	var world_env := WorldEnvironment.new()
@@ -1020,6 +1021,7 @@ func _setup_light() -> void:
 	sun.rotation_degrees = Vector3(-48, -38, 0)
 	# Цвет, силу и размер светила задаёт погода (`Weather.gd`).
 	sun.shadow_enabled = true
+	sun.shadow_opacity = 0.76
 
 	# ОДНА СТУПЕНЬ ТЕНИ, А НЕ ЧЕТЫРЕ. Движок по умолчанию делит карту теней на
 	# четыре ступени: ближняя мелкая и подробная, дальние крупные и грубые. Это
@@ -1048,8 +1050,7 @@ func _setup_light() -> void:
 	# КРАЙ ТЕНИ РАЗМЫТ, И ЭТО НЕ УКРАШЕНИЕ. Число — угловой размер светила
 	# (`light_angular_distance`): у настоящего солнца полградуса, у затянутого
 	# облаками неба больше, и тень мягчает с удалением от предмета, как в жизни.
-	# Задаёт его погода: в ясный день полградуса, в пасмурный градус, в туман и
-	# дождь три.
+	# Задаёт его погода.
 	#
 	# ЭТОГО НЕ БУДЕТ В БРАУЗЕРНОЙ ДЕМКЕ: там рисует упрощённый движок, мягких
 	# теней он не умеет вовсе — как не умеет и затенения щелей (`ssao`).
@@ -7720,23 +7721,44 @@ func _ui_check(touch: bool) -> void:
 			}
 			if mode == "сюжетный":
 				rects["разговор"] = story.talk_rect()
+				var goal_hud: VBoxContainer = story._goal_hud
+				rects["название и цель"] = goal_hud.get_global_rect()
 				var story_body: VBoxContainer = menu_bodies["story"]
 				var levels: VBoxContainer = story_body.get_node("LevelList")
 				var toggle: Button = story_body.get_node("LevelsToggle")
 				var closed_before := not levels.visible
+				var arrow_after := toggle.text == "Уровни ▸"
 				_ui_check_press(toggle)
 				await get_tree().process_frame
 				await get_tree().process_frame
 				var expanded: Rect2 = story.panel_rect()
+				var goal_expanded := goal_hud.get_global_rect()
+				arrow_after = arrow_after and toggle.text == "Уровни ▾"
 				if not is_equal_approx(expanded.end.x, view.x - 12.0):
 					push_error("Раскрытый список уровней сдвинул правый край меню")
 				var count := levels.get_child_count() if levels.is_visible_in_tree() else 0
 				for key in rects:
-					if key != "панель острова" and expanded.intersects(rects[key]):
+					var rect: Rect2 = goal_expanded if key == "название и цель" else rects[key]
+					if key != "панель острова" and expanded.intersects(rect):
 						crossed.append("раскрытые уровни и %s" % key)
 				_ui_check_press(toggle)
 				print("Уровни: скрыты при старте ", closed_before, "; раскрыто ", count,
 					"; свёрнуты после нажатия ", not levels.visible)
+				await get_tree().process_frame
+				await get_tree().process_frame
+				_ui_check_press(menu_folds["story"])
+				await get_tree().process_frame
+				await get_tree().process_frame
+				var goal_stays := goal_hud.is_visible_in_tree() and not story_body.visible
+				var goal_fits := Rect2(Vector2.ZERO, view).encloses(goal_hud.get_global_rect())
+				var visible_lines := goal_hud.get_children().filter(
+					func(line: Control): return line.visible).size()
+				_ui_check_press(menu_folds["story"])
+				var goal_ok := goal_stays and goal_fits and visible_lines == 2
+				print("Цель снаружи меню: ", goal_ok, "; строк ", visible_lines,
+					"; стрелка после «Уровни»: ", arrow_after)
+				if not goal_ok or not arrow_after:
+					push_error("Цель или стрелка меню не прошли проверку")
 				story._talk_close()
 			if mode == "свободный":
 				var first: Button = menu_titles["tools"]
@@ -8837,33 +8859,9 @@ func _poppy_check() -> void:
 	# ровно тогда, когда сделано не было. Её жалоба повторилась третий раз, а я
 	# верил числу. ЗНАК У НОВОЙ МЕРКИ ПРОВЕРЕН РУКАМИ: `lap` больше нуля значит
 	# перекрытие, и перекрытие — это хорошо.
-	# ОДИНАКОВО ЛИ ОКРАШЕНЫ ЛЕПЕСТОК И КРАСНОЕ ТЕЛО В БУТОНЕ — её кадр 09.09.2026,
-	# вечер: «тело внутри бутона слишком яркое и светлое по сравнению с
-	# лепестками».
-	#
-	# ЦВЕТ У НИХ ОДИН И ТОТ ЖЕ ЧИСЛОМ (обе головки зовут `poppy_paint` по одной
-	# соли), а на кадре они разные — и вот почему. Лепесток идёт КАРТИНКОЙ:
-	# краска умножается на её яркость, а у картинки есть и складки, и тёмное
-	# пятно у основания. Тело бутона картинки не имеет вовсе и берёт краску в
-	# полную силу. Значит равнять их надо не по краске, а по ТОМУ, ЧТО ВЫХОДИТ.
-	var sum_tone := 0.0
-	var seen_tone := 0
-	var pcol: int = plants.POPPY_PETAL_COL * t_px
-	var prow: int = (plants.STAGES - 1) * t_px
-	for yy in range(t_px):
-		for xx in range(t_px):
-			var px: Color = sheet_img.get_pixel(pcol + xx, prow + yy)
-			if px.a <= 0.5:
-				continue
-			sum_tone += (px.r + px.g + px.b) / 3.0
-			seen_tone += 1
-	var petal_tone: float = sum_tone / maxf(1.0, float(seen_tone))
-	var bud_dim: float = plants.petal_tone
-	print("Мак: лепесток против тела в бутоне — картинка лепестка гасит краску",
-		" до ", snappedf(petal_tone, 0.001), ", тело бутона взято с ",
-		snappedf(bud_dim, 0.001), "; разница ",
-		snappedf((bud_dim - petal_tone) * 255.0, 0.1),
-		" ступени из 255. Ноль значит, что в кадре они одного цвета")
+	var bud_tone: Vector3 = plants._blade_mat.get_shader_parameter("poppy_bud_tone")
+	print("Мак: средний цвет рисунка лепестков для бутона (линейный RGB) — ",
+		bud_tone.snapped(Vector3.ONE * 0.001))
 	# ЕЁ ДВА ПРАВИЛА ПРО РАЗМЕРЫ У БУТОНА — числом, а не на слово.
 	#
 	print("Мак: пластина против конца черешка — начинается за ",

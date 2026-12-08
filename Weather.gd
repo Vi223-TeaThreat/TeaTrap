@@ -49,67 +49,74 @@ const NOON_AZIM: float = -38.0                 # и его сторона — к
 const ARC_PER_HOUR: float = 15.0               # полный круг за сутки
 
 const DAY := [
-	{"at": 0.0, "elev": 45.0, "sun_mul": 0.18, "sun_tint": Color(0.62, 0.72, 1.00),
-		"sky_mul": 0.11, "sky_tint": Color(0.42, 0.54, 0.88), "amb_mul": 0.50,
-		"fog_mul": 1.30, "fog_tint": Color(0.48, 0.58, 0.80), "sat_mul": 0.80},
-	{"at": 4.0, "elev": 16.0, "sun_mul": 0.13, "sun_tint": Color(0.70, 0.78, 1.00),
-		"sky_mul": 0.26, "sky_tint": Color(0.55, 0.64, 0.95), "amb_mul": 0.58,
-		"fog_mul": 1.45, "fog_tint": Color(0.55, 0.62, 0.85), "sat_mul": 0.84},
-	{"at": 6.0, "elev": 4.0, "sun_mul": 0.55, "sun_tint": Color(1.00, 0.72, 0.52),
-		"sky_mul": 0.70, "sky_tint": Color(1.00, 0.84, 0.76), "amb_mul": 0.85,
-		"fog_mul": 1.55, "fog_tint": Color(1.00, 0.86, 0.78), "sat_mul": 0.95},
-	{"at": 8.5, "elev": 24.0, "sun_mul": 0.92, "sun_tint": Color(1.00, 0.93, 0.84),
-		"sky_mul": 0.93, "sky_tint": Color(0.99, 0.98, 1.00), "amb_mul": 0.96,
-		"fog_mul": 1.18, "fog_tint": Color(0.99, 0.96, 0.95), "sat_mul": 1.0},
+	{"at": 0.0, "elev": 45.0, "sun_mul": 0.18, "sun_tint": Color(0.72, 0.81, 1.00),
+		"sky_mul": 0.14, "sky_tint": Color(0.51, 0.60, 0.92), "amb_mul": 0.50,
+		"horizon_tint": Color(0.64, 0.65, 0.86),
+		"fog_mul": 1.30, "fog_tint": Color(0.55, 0.62, 0.79), "sat_mul": 0.78},
+	{"at": 4.0, "elev": 16.0, "sun_mul": 0.13, "sun_tint": Color(0.80, 0.85, 1.00),
+		"sky_mul": 0.27, "sky_tint": Color(0.65, 0.73, 0.95), "amb_mul": 0.58,
+		"horizon_tint": Color(0.76, 0.75, 0.91),
+		"fog_mul": 1.45, "fog_tint": Color(0.63, 0.69, 0.84), "sat_mul": 0.83},
+	{"at": 6.0, "elev": 4.0, "sun_mul": 0.55, "sun_tint": Color(1.00, 0.85, 0.70),
+		"sky_mul": 0.70, "sky_tint": Color(0.81, 0.87, 0.99), "amb_mul": 0.85,
+		"horizon_tint": Color(1.00, 0.88, 0.86),
+		"fog_mul": 1.55, "fog_tint": Color(0.95, 0.87, 0.91), "sat_mul": 0.91},
+	{"at": 8.5, "elev": 24.0, "sun_mul": 0.92, "sun_tint": Color(1.00, 0.96, 0.88),
+		"sky_mul": 0.93, "sky_tint": Color(0.94, 0.97, 1.00), "amb_mul": 0.96,
+		"horizon_tint": Color(1.00, 0.96, 0.95),
+		"fog_mul": 1.18, "fog_tint": Color(0.97, 0.96, 0.99), "sat_mul": 0.98},
 	# ПОЛДЕНЬ — единица во всём: слой не трогает погоду вовсе.
 	{"at": 12.0, "elev": NOON_ELEV, "sun_mul": 1.0, "sun_tint": Color(1, 1, 1),
 		"sky_mul": 1.0, "sky_tint": Color(1, 1, 1), "amb_mul": 1.0,
+		"horizon_tint": Color(1, 1, 1),
 		"fog_mul": 1.0, "fog_tint": Color(1, 1, 1), "sat_mul": 1.0},
 	{"at": 16.0, "elev": 30.0, "sun_mul": 0.94, "sun_tint": Color(1.00, 0.95, 0.88),
 		"sky_mul": 0.96, "sky_tint": Color(1.00, 0.99, 0.99), "amb_mul": 0.97,
+		"horizon_tint": Color(1.00, 0.98, 0.95),
 		"fog_mul": 1.10, "fog_tint": Color(1.00, 0.98, 0.96), "sat_mul": 1.0},
-	{"at": 19.0, "elev": 6.0, "sun_mul": 0.52, "sun_tint": Color(1.00, 0.66, 0.44),
-		"sky_mul": 0.62, "sky_tint": Color(1.00, 0.78, 0.68), "amb_mul": 0.80,
-		"fog_mul": 1.50, "fog_tint": Color(1.00, 0.80, 0.70), "sat_mul": 0.96},
-	{"at": 21.5, "elev": 12.0, "sun_mul": 0.11, "sun_tint": Color(0.72, 0.78, 1.00),
-		"sky_mul": 0.20, "sky_tint": Color(0.48, 0.58, 0.90), "amb_mul": 0.54,
-		"fog_mul": 1.38, "fog_tint": Color(0.50, 0.58, 0.82), "sat_mul": 0.82},
+	{"at": 19.0, "elev": 6.0, "sun_mul": 0.52, "sun_tint": Color(1.00, 0.75, 0.55),
+		"sky_mul": 0.62, "sky_tint": Color(0.82, 0.81, 1.00), "amb_mul": 0.80,
+		"horizon_tint": Color(1.00, 0.80, 0.73),
+		"fog_mul": 1.50, "fog_tint": Color(1.00, 0.82, 0.82), "sat_mul": 0.93},
+	{"at": 21.5, "elev": 12.0, "sun_mul": 0.11, "sun_tint": Color(0.77, 0.83, 1.00),
+		"sky_mul": 0.22, "sky_tint": Color(0.56, 0.59, 0.93), "amb_mul": 0.54,
+		"horizon_tint": Color(0.91, 0.72, 0.85),
+		"fog_mul": 1.38, "fog_tint": Color(0.66, 0.62, 0.81), "sat_mul": 0.81},
 ]
 
 const NOON: float = 12.0
 
 const WEATHERS := [
 	{"id": "clear", "label": "ясно", "look": {
-		"sky_top": Color(0.33, 0.53, 0.80), "sky_horizon": Color(0.72, 0.80, 0.87),
+		"sky_top": Color(0.39, 0.58, 0.78), "sky_horizon": Color(0.78, 0.83, 0.88),
 		"ground_horizon": Color(0.62, 0.64, 0.62), "ground_bottom": Color(0.32, 0.36, 0.34),
-		"sun_color": Color(1.0, 0.95, 0.86), "sun_energy": 1.60, "sun_soft": 0.5,
-		"ambient": 0.42,
-		"fog_color": Color(0.70, 0.78, 0.86), "fog_density": 0.0018, "fog_aerial": 0.30,
+		"sun_color": Color(1.0, 0.95, 0.86), "sun_energy": 1.59, "sun_soft": 1.15,
+		"ambient": 0.49,
+		"fog_color": Color(0.73, 0.78, 0.84), "fog_density": 0.0031, "fog_aerial": 0.40,
 		"fog_sky": 0.0, "fog_low": 0.0, "fog_scatter": 0.05,
-		"contrast": 1.16, "saturation": 1.02,
-		"shade_tint": Color(0.40, 0.50, 0.50), "glow": Color(0.22, 0.32, 0.13),
+		"contrast": 1.08, "saturation": 1.06,
+		"shade_tint": Color(0.45, 0.51, 0.56), "glow": Color(0.26, 0.25, 0.20),
 		"rain": 0.0, "cover": 0.0, "wet": 0.0}},
 	# Солнце то выходит, то прячется: по земле бегут тени облаков (`Clouds.gdshader`).
 	{"id": "cloudy", "label": "облака", "look": {
 		"sky_top": Color(0.45, 0.59, 0.77), "sky_horizon": Color(0.78, 0.83, 0.87),
 		"ground_horizon": Color(0.62, 0.64, 0.62), "ground_bottom": Color(0.32, 0.36, 0.34),
-		"sun_color": Color(1.0, 0.96, 0.89), "sun_energy": 1.55, "sun_soft": 0.7,
-		"ambient": 0.46,
-		"fog_color": Color(0.73, 0.79, 0.84), "fog_density": 0.0022, "fog_aerial": 0.28,
+		"sun_color": Color(1.0, 0.94, 0.85), "sun_energy": 1.35, "sun_soft": 1.4,
+		"ambient": 0.49,
+		"fog_color": Color(0.73, 0.79, 0.84), "fog_density": 0.0045, "fog_aerial": 0.38,
 		"fog_sky": 0.0, "fog_low": 0.0, "fog_scatter": 0.03,
-		"contrast": 1.16, "saturation": 1.0,
-		"shade_tint": Color(0.41, 0.51, 0.47), "glow": Color(0.21, 0.31, 0.13),
+		"contrast": 1.08, "saturation": 1.0,
+		"shade_tint": Color(0.45, 0.52, 0.54), "glow": Color(0.24, 0.24, 0.20),
 		"rain": 0.0, "cover": 0.45, "wet": 0.0}},
-	# Прежний свет игры, числа как были.
 	{"id": "overcast", "label": "пасмурно", "look": {
 		"sky_top": Color(0.60, 0.66, 0.72), "sky_horizon": Color(0.82, 0.85, 0.86),
 		"ground_horizon": Color(0.62, 0.64, 0.62), "ground_bottom": Color(0.32, 0.36, 0.34),
-		"sun_color": Color(1.0, 0.97, 0.91), "sun_energy": 1.20, "sun_soft": 1.0,
+		"sun_color": Color(1.0, 0.97, 0.91), "sun_energy": 1.05, "sun_soft": 1.8,
 		"ambient": 0.50,
-		"fog_color": Color(0.74, 0.78, 0.80), "fog_density": 0.0025, "fog_aerial": 0.25,
+		"fog_color": Color(0.74, 0.78, 0.80), "fog_density": 0.0055, "fog_aerial": 0.36,
 		"fog_sky": 0.0, "fog_low": 0.0, "fog_scatter": 0.0,
-		"contrast": 1.16, "saturation": 0.98,
-		"shade_tint": Color(0.42, 0.52, 0.44), "glow": Color(0.20, 0.30, 0.13),
+		"contrast": 1.08, "saturation": 0.98,
+		"shade_tint": Color(0.48, 0.52, 0.54), "glow": Color(0.22, 0.23, 0.20),
 		"rain": 0.0, "cover": 0.0, "wet": 0.0}},
 	# Дымка на всю даль и гуще у земли — в низинах туман стоит, на скалах редеет.
 	{"id": "fog", "label": "туман", "look": {
@@ -120,7 +127,7 @@ const WEATHERS := [
 		"fog_color": Color(0.80, 0.82, 0.82), "fog_density": 0.012, "fog_aerial": 0.55,
 		"fog_sky": 1.0, "fog_low": 0.35, "fog_scatter": 0.12,
 		"contrast": 1.06, "saturation": 0.86,
-		"shade_tint": Color(0.46, 0.53, 0.50), "glow": Color(0.18, 0.26, 0.12),
+		"shade_tint": Color(0.49, 0.54, 0.55), "glow": Color(0.19, 0.21, 0.19),
 		"rain": 0.0, "cover": 0.0, "wet": 0.25}},
 	{"id": "rain", "label": "дождь", "look": {
 		"sky_top": Color(0.40, 0.44, 0.49), "sky_horizon": Color(0.58, 0.61, 0.64),
@@ -130,7 +137,7 @@ const WEATHERS := [
 		"fog_color": Color(0.52, 0.56, 0.59), "fog_density": 0.006, "fog_aerial": 0.40,
 		"fog_sky": 0.5, "fog_low": 0.0, "fog_scatter": 0.0,
 		"contrast": 1.10, "saturation": 0.90,
-		"shade_tint": Color(0.40, 0.49, 0.50), "glow": Color(0.16, 0.24, 0.11),
+		"shade_tint": Color(0.43, 0.49, 0.54), "glow": Color(0.16, 0.19, 0.19),
 		"rain": 1.0, "cover": 0.0, "wet": 1.0}},
 ]
 
@@ -406,8 +413,9 @@ func _apply(look: Dictionary) -> void:
 	# долю силы, и по нему дымка пропала бы вовсе; берём три четверти пути.
 	var fog_mul: float = lerpf(1.0, sky_mul, 0.75)
 	sky.sky_top_color = _tint(look["sky_top"], sky_tint, sky_mul)
-	sky.sky_horizon_color = _tint(look["sky_horizon"], sky_tint, sky_mul)
-	sky.ground_horizon_color = _tint(look["ground_horizon"], sky_tint, sky_mul)
+	var horizon_tint: Color = _day["horizon_tint"]
+	sky.sky_horizon_color = _tint(look["sky_horizon"], horizon_tint, sky_mul)
+	sky.ground_horizon_color = _tint(look["ground_horizon"], horizon_tint, sky_mul)
 	sky.ground_bottom_color = _tint(look["ground_bottom"], sky_tint, sky_mul)
 	env.ambient_light_energy = float(look["ambient"]) * float(_day["amb_mul"])
 	env.fog_light_color = _tint(look["fog_color"], _day["fog_tint"], fog_mul)
@@ -437,7 +445,12 @@ func _apply_blades(look: Dictionary) -> void:
 	# бы дневной зеленоватой и выдавала бы себя.
 	blade_mat.set_shader_parameter("shade_tint",
 		_tint(look["shade_tint"], _day["sky_tint"], 1.0))
-	blade_mat.set_shader_parameter("glow", look["glow"])
+	var transmit_tint := Color.WHITE.lerp(_day["sun_tint"], 0.42)
+	blade_mat.set_shader_parameter("glow", _tint(look["glow"], transmit_tint, 1.0))
+	blade_mat.set_shader_parameter("thin_sky", 0.20 * env.ambient_light_energy)
+	var sky_fill := (look["sky_top"] as Color).lerp(look["sky_horizon"], 0.60)
+	sky_fill = _tint(sky_fill, _day["sky_tint"], 1.0)
+	blade_mat.set_shader_parameter("thin_sky_tint", Color.WHITE.lerp(sky_fill, 0.32))
 
 
 # Цвет под оттенок и силу часа. Прозрачность не трогаем: у неба и дымки она своя.
@@ -623,6 +636,7 @@ func check() -> Array:
 	# лепить (её условие «ночь светлая лунная»).
 	set_now("clear")
 	var day_line: Array = []
+	var colors: PackedStringArray = []
 	var jump: float = 0.0
 	var was_dir := Vector3.ZERO
 	var step_h: float = 0.25
@@ -636,14 +650,23 @@ func check() -> Array:
 		h += step_h
 	for at in [0.0, 6.0, 12.0, 19.0, 21.5]:
 		set_hour(at)
+		colors.append("%04.1f ч — солнце #%s, верх #%s, горизонт #%s" % [
+			at, sun.light_color.to_html(false), sky.sky_top_color.to_html(false),
+			sky.sky_horizon_color.to_html(false)])
 		day_line.append("%02d:%02d — солнце %s под %s°, рассеянный %s"
 			% [int(at), int(round(fposmod(at, 1.0) * 60.0)),
 			snappedf(sun.light_energy, 0.01), snappedf(-sun.rotation_degrees.x, 0.1),
 			snappedf(env.ambient_light_energy, 0.01)])
 	lines.append("Время суток (ясно): " + "; ".join(day_line))
+	lines.append("Палитра суток (ясно): " + " / ".join(colors))
 	set_hour(0.0)
 	var night_light: float = sun.light_energy + env.ambient_light_energy
+	var thin_night: float = blade_mat.get_shader_parameter("thin_sky") if blade_mat != null else 0.0
 	set_hour(NOON)
+	if blade_mat != null:
+		var thin_noon: float = blade_mat.get_shader_parameter("thin_sky")
+		lines.append("Свет неба на тонких частях (ясно): полночь %.3f, полдень %.3f"
+			% [thin_night, thin_noon])
 	lines.append("Ход светила: за четверть часа поворот не больше %s° — скачка нет (полный круг за сутки, 15° на час); ночью солнце с рассеянным дают %s против %s в полдень"
 		% [snappedf(jump, 0.01), snappedf(night_light, 0.01),
 		snappedf(sun.light_energy + env.ambient_light_energy, 0.01)])
@@ -753,6 +776,9 @@ func _drift_from(look: Dictionary) -> float:
 		got["glow"] = blade_mat.get_shader_parameter("glow")
 	var worst: float = absf(float(_cloud_mat.get_shader_parameter("cut"))
 		- _cloud_cut(float(look["cover"])))
+	if blade_mat != null:
+		worst = maxf(worst, absf(float(blade_mat.get_shader_parameter("thin_sky"))
+			- 0.20 * float(look["ambient"])))
 	for key in got:
 		var a = got[key]
 		var b = look[key]

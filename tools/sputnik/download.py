@@ -16,6 +16,9 @@ WHEEL_URL = f"https://download-r2.pytorch.org/whl/cu128/{WHEEL.replace('+', '%2B
 MODEL_SHA256 = "dd924a11b4c220f385b51ffa522daea7c9f3d850e31b162bb5661df483c6d3ee"
 WHEEL_SHA256 = "0ad925202387f4e7314302a1b4f8860fa824357f9b1466d7992bf276370ebcff"
 MODEL_SIZE = 3_087_467_144
+QWEN3_URL = "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-bnb-4bit/resolve/f12db89cd5156e090618dded9b4367f23f8f3b33"
+QWEN3_SHA256 = "f632ab95da1d8f307237094aca7c7dfa9e416b6d2f87bdd8ecda6dadfedb204d"
+QWEN3_SIZE = 2_653_133_894
 WHEEL_SIZE = 3_461_384_651
 BLOCK_SIZE = 16 * 1024 * 1024
 
@@ -72,15 +75,15 @@ def download(url, destination, size, digest, retries=5):
     print(f"{destination.name}: verified", flush=True)
 
 
-def download_model(folder):
+def download_model(folder, url=MODEL_URL, size=MODEL_SIZE, digest=MODEL_SHA256, extra_files=()):
     folder.mkdir(parents=True, exist_ok=True)
     for name in ("config.json", "generation_config.json", "tokenizer_config.json",
-                 "tokenizer.json", "vocab.json", "merges.txt"):
+                 "tokenizer.json", "vocab.json", "merges.txt", *extra_files):
         destination = folder / name
         partial = destination.with_suffix(destination.suffix + ".part")
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(f"{MODEL_URL}/{name}", timeout=25) as response, partial.open("wb") as file:
+                with urllib.request.urlopen(f"{url}/{name}", timeout=25) as response, partial.open("wb") as file:
                     expected = response.headers.get("Content-Length")
                     shutil.copyfileobj(response, file)
                     if expected is not None and file.tell() != int(expected):
@@ -91,18 +94,20 @@ def download_model(folder):
                 if attempt == 2:
                     raise
                 time.sleep(2)
-    download(f"{MODEL_URL}/model.safetensors", folder / "model.safetensors", MODEL_SIZE, MODEL_SHA256)
+    download(f"{url}/model.safetensors", folder / "model.safetensors", size, digest)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("asset", choices=("wheel", "model"))
+    parser.add_argument("asset", choices=("wheel", "model", "qwen3"))
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
     if args.asset == "wheel":
         download(WHEEL_URL, args.folder / WHEEL, WHEEL_SIZE, WHEEL_SHA256)
-    else:
+    elif args.asset == "model":
         download_model(args.folder)
+    else:
+        download_model(args.folder, QWEN3_URL, QWEN3_SIZE, QWEN3_SHA256, ("chat_template.jinja",))
 
 
 if __name__ == "__main__":

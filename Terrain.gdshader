@@ -26,15 +26,16 @@ render_mode cull_back, diffuse_burley;
 // сильнее зелёного, и камень уходит в пыльно-розовый.
 // Светлый гранит: бело-серый, местами почти белый, с лишайниковой рябью.
 // Он нарочно спорит с зеленью — камень должно быть видно издалека.
-uniform vec3 rock_dark : source_color = vec3(0.24, 0.24, 0.235);
-uniform vec3 rock_light : source_color = vec3(0.53, 0.53, 0.51);
-uniform vec3 soil_dark : source_color = vec3(0.19, 0.15, 0.11);
-uniform vec3 soil_light : source_color = vec3(0.40, 0.33, 0.24);
+uniform vec3 rock_dark : source_color = vec3(0.23, 0.27, 0.28);
+uniform vec3 rock_light : source_color = vec3(0.59, 0.57, 0.52);
+uniform vec3 rock_ochre : source_color = vec3(0.52, 0.41, 0.29);
+uniform vec3 soil_dark : source_color = vec3(0.21, 0.16, 0.15);
+uniform vec3 soil_light : source_color = vec3(0.44, 0.34, 0.26);
 // Зелень намеренно оливковая, а не salad: на снимках трава северная,
 // приглушённая. Ядовитый зелёный сразу выдаёт компьютерную картинку.
-uniform vec3 turf_deep : source_color = vec3(0.10, 0.17, 0.10);
-uniform vec3 turf_lit : source_color = vec3(0.35, 0.44, 0.18);
-uniform vec3 turf_dry : source_color = vec3(0.50, 0.47, 0.24);
+uniform vec3 turf_deep : source_color = vec3(0.20, 0.29, 0.25);
+uniform vec3 turf_lit : source_color = vec3(0.44, 0.48, 0.33);
+uniform vec3 turf_dry : source_color = vec3(0.59, 0.51, 0.35);
 
 uniform float mantle_soil = 0.42;                    // с какого наклона зарастает земля
 uniform float mantle_stone = 1.05;                   // ... и камень (почти никогда)
@@ -498,6 +499,8 @@ void fragment() {
 			mottle = floor(mottle * rock_steps + 0.5) / rock_steps;
 		}
 		rock = mix(rock_dark, rock_light, mottle);
+		float mineral_band = smoothstep(0.48, 0.61, veins) * smoothstep(0.30, 0.63, mid);
+		rock = mix(rock, rock_ochre, mineral_band * 0.42);
 	}
 	// ЗЕМЛЕ — СВОЙ КРУПНЫЙ СЛОЙ. Она красилась одной мелочью (0.38 и 0.11 м), и
 	// оттого выходила ровным ковром: у неё не было ничего крупнее ладони.
@@ -629,7 +632,7 @@ void fragment() {
 	// Пестроту набираем из трёх масштабов сразу, иначе выходят пятна камуфляжа.
 	float v = big * 0.46 + fine * 0.38 + grit * 0.16;
 	vec3 turf = mix(turf_deep, turf_lit, smoothstep(0.26, 0.74, v));
-	turf = mix(turf, turf_dry, smoothstep(0.62, 0.95, grit) * 0.28);
+	turf = mix(turf, turf_dry, smoothstep(0.57, 0.87, fine * 0.72 + grit * 0.28) * 0.50);
 
 	vec3 col = mix(bare, turf, m);
 	// По самому краю дёрна просвечивает земля — тонкая тёмная каёмка.

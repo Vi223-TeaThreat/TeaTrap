@@ -518,8 +518,8 @@ func _morph_track(st: SurfaceTool, p: Dictionary, def: Dictionary,
 		elif p.has("burst"):
 			# Подарок льётся `BURST_PACE` секунд роста в настоящую секунду, и заодно
 			# идёт мир, если время не стоит.
-			horizon = float(p["burst"]) / _burst_pace(p)
-			per_sec *= _burst_pace(p) + time_scale
+			horizon = _burst_duration(p)
+			per_sec *= float(p["burst"]) / horizon + time_scale
 		if per_sec > 0.0 and horizon > 0.0:
 			var m_end: float = minf(ripe,
 				_cost_way_to_m(_cost_way(m) + per_sec * horizon))
@@ -716,10 +716,11 @@ func setup(main_ref: Node3D) -> void:
 	_blade_mat = ShaderMaterial.new()
 	_blade_mat.shader = load("res://Blades.gdshader")
 	var sheet: Texture2D = _blade_texture()
-	_measure_petal_tone(sheet)
+	_blade_mat.set_shader_parameter("poppy_bud_tone", _measure_petal_tone(sheet))
 	_measure_bark_tone(sheet)
-	_blade_mat.set_shader_parameter("blades", sheet)
+	_blade_mat.set_shader_parameter("blades", _palette_sheet(sheet))
 	_blade_mat.set_shader_parameter("bumps", _make_bumps(sheet))
+	_blade_mat.set_shader_parameter("sedum_skin", _make_sedum_skin())
 	_blade_mat.set_shader_parameter("state_ease", STATE_EASE)
 	_blade_mat.set_shader_parameter("dying_secs", DYING_SECS)
 	_blade_mat.set_shader_parameter("dry_secs", DRY_SECS)
@@ -728,6 +729,8 @@ func setup(main_ref: Node3D) -> void:
 			state_test = a.substr(8)
 	_blade_mat.set_shader_parameter("body_cell",
 		Vector2(1.0 / float(COLS), 1.0 / float(STAGES)))
+	_blade_mat.set_shader_parameter("bark_u", float(BARK_COL) / float(COLS))
+	_blade_mat.set_shader_parameter("poppy_petal_u", float(POPPY_PETAL_COL) / float(COLS))
 	# ГОЛОЕ ТЕЛО, БЕЗ РЕЛЬЕФА — для сравнения двух кадров одного места, как с
 	# `--plain` у поверхности. С руки то же место не поймать, а рельеф либо
 	# прибавляет, либо нет, и решается это только парой кадров рядом.
@@ -901,38 +904,27 @@ const COLS: int = POPPY_PETAL_COL + POPPY_PETAL_KINDS    # всего столб
 # только он будет нарисован, лист станет шире, и дорисовка сама отключится.
 const ART_PATH := "res://art/moss.png"
 
-# НАСКОЛЬКО КАРТИНКА ЛЕПЕСТКА ГАСИТ КРАСКУ. Считается ОДИН РАЗ по готовому листу
-# и тут же запоминается: тело в бутоне красится этой самой долей, и тогда рядом
-# они одного цвета — а краска у них и так одна.
-#
-# ЗАЧЕМ ЭТО СЧИТАТЬ, А НЕ ЗАПИСАТЬ ЧИСЛОМ. Записанное число уже разъехалось
-# однажды, в тот же день: стоило по её просьбе увеличить тёмное пятно у
-# основания лепестка — и картинка потемнела с 0.929 до 0.889, а число в карточке
-# осталось прежним. Всякая правка рисунка лепестка тянет за собой эту долю, и
-# помнить об этом руками нельзя. Заодно оно само подхватит её рисунок от руки.
-var petal_tone: float = 1.0
-
-func _measure_petal_tone(sheet: Texture2D) -> void:
+func _measure_petal_tone(sheet: Texture2D) -> Vector3:
 	var img: Image = sheet.get_image()
 	if img == null:
-		return
+		return Vector3.ONE
 	if img.is_compressed():
 		img.decompress()
 	if img.get_format() != Image.FORMAT_RGBA8:
 		img.convert(Image.FORMAT_RGBA8)
-	var sum := 0.0
+	var sum := Vector3.ZERO
 	var seen := 0
 	var ox: int = POPPY_PETAL_COL * TILE
 	var oy: int = (STAGES - 1) * TILE
 	for y in range(TILE):
-		for x in range(TILE):
+		for x in range(POPPY_PETAL_KINDS * TILE):
 			var px: Color = img.get_pixel(ox + x, oy + y)
 			if px.a <= 0.5:
 				continue
-			sum += (px.r + px.g + px.b) / 3.0
+			px = px.srgb_to_linear()
+			sum += Vector3(px.r, px.g, px.b)
 			seen += 1
-	if seen > 0:
-		petal_tone = sum / float(seen)
+	return sum / float(seen) if seen > 0 else Vector3.ONE
 
 
 # СКОЛЬКО ГАСИТ КОРА ТО, ЧТО КРАСИТСЯ ОДНОЙ ЕЁ ТОЧКОЙ. Трубки и шары, а с ними
@@ -994,6 +986,46 @@ func _blade_texture() -> Texture2D:
 				% [want.x, want.y, KINDS, str(got)])
 			return drawn
 	return _make_blade_texture()
+
+
+func _palette_sheet(sheet: Texture2D) -> Texture2D:
+	var img: Image = sheet.get_image()
+	if img == null or img.get_width() != COLS * TILE:
+		return sheet
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	for band in [
+		[0, KINDS + 1, Color(0.32, 0.43, 0.35), Color(0.73, 0.73, 0.54), 0.48],
+		[LEAF_COL, LEAF_KINDS, Color(0.20, 0.35, 0.33), Color(0.60, 0.68, 0.52), 0.52],
+		[LIA_BODY_COL, 2, Color(0.31, 0.41, 0.43), Color(0.74, 0.78, 0.65), 0.50],
+		[POPPY_LEAF_COL, POPPY_LEAF_KINDS, Color(0.24, 0.38, 0.39), Color(0.65, 0.73, 0.68), 0.52],
+	]:
+		var dark: Color = band[2]
+		var light: Color = band[3]
+		for x in range(int(band[0]) * TILE, (int(band[0]) + int(band[1])) * TILE):
+			for y in range(img.get_height()):
+				var px := img.get_pixel(x, y)
+				if px.a <= 0.0:
+					continue
+				var mapped := dark.lerp(light, px.get_luminance())
+				mapped *= px.get_luminance() / mapped.get_luminance()
+				mapped.a = px.a
+				img.set_pixel(x, y, px.lerp(mapped, float(band[4])))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_sedum_skin() -> ImageTexture:
+	const HEIGHT := 48
+	var img := Image.create_empty(1, HEIGHT, false, Image.FORMAT_RGBA8)
+	for y in range(HEIGHT):
+		var along := float(y) / float(HEIGHT - 1)
+		var base := Color(0.47, 0.54, 0.43).lerp(Color(0.97, 0.96, 0.91),
+			smoothstep(0.04, 0.56, along))
+		base *= lerpf(0.94, 1.0, _mix01(y + 721))
+		base.a = 1.0
+		img.set_pixel(0, y, base)
+	return ImageTexture.create_from_image(img)
 
 
 # Пририсовываем к нарисованному листу столбец тела. Саму работу пользователя не
@@ -1598,9 +1630,18 @@ func _make_bumps(sheet: Texture2D) -> ImageTexture:
 		src.convert(Image.FORMAT_RGBA8)
 	var out := Image.create(src.get_width(), src.get_height(), false,
 		Image.FORMAT_RGB8)
-	# Ровно всюду, кроме сплошных столбцов: прочие клетки — вырезанные фигурки
-	# для ворса, рельефа им не надо.
-	out.fill(Color(0.5, 0.5, 1.0))
+	# Наклон нужен сплошным столбцам, просвет — тонким частям.
+	out.fill(Color(0.5, 0.5, 0.0))
+	for band in [
+		[0, KINDS, 0.30],
+		[LEAF_COL, LEAF_KINDS, 0.55],
+		[BLOOM_COL, BLOOM_KINDS, 0.80],
+		[LIA_FUZZ_COL, 1, 0.30],
+		[POPPY_LEAF_COL, POPPY_LEAF_KINDS, 0.55],
+		[POPPY_PETAL_COL, POPPY_PETAL_KINDS, 1.0],
+	]:
+		out.fill_rect(Rect2i(int(band[0]) * TILE, 0, int(band[1]) * TILE, out.get_height()),
+			Color(0.5, 0.5, float(band[2])))
 	# Телу высоту мы знаем точно, если образец рисовали сами. Коре — никогда: её
 	# волокно и есть перепад высоты, и берётся он из яркости.
 	var told: Vector2 = _bump_column(src, out, BODY_COL, _body_hgt)
@@ -1691,7 +1732,7 @@ func _bump_column(src: Image, out: Image, col: int,
 				var n := Vector3(-gu[i] * lift, -gv[i] * lift, 1.0).normalized()
 				tilt = maxf(tilt, rad_to_deg(acos(n.z)))
 				out.set_pixel(ox + x, oy + y, Color(
-					n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5))
+					n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, 0.0))
 	return Vector2(spread, tilt)
 
 
@@ -3748,6 +3789,7 @@ func _emit_poppy_stem(st: SurfaceTool, p: Dictionary, def: Dictionary,
 		stem_at = stem_c.lerp(Color(def["pod_stem_color"]) * shade,
 			ripe_s * ripe_s)
 	# ОДНИМ ТЕЛОМ, а не звено за звеном: разбор — у `_emit_tube`.
+	stem_at = _toned_srgb(stem_at)
 	_emit_tube(st, path, r_foot, r_head, side, stem_at, stage)
 	# КРАПИНКИ — ГУЩЕ НА МОЛОДЫХ ПОБЕГАХ (её порядок 09.09.2026). Разбор — у
 	# `_emit_stem_specks`.
@@ -4836,13 +4878,10 @@ func _emit_poppy_bud(st: SurfaceTool, def: Dictionary,
 	var red_l: float = bl * 0.90
 	var red_w: float = bw * 0.90
 	if sp > 0.02:
-		# ТЕЛО ГАСИМ ДО ТОЙ ЖЕ ЯРКОСТИ, ЧТО ДАЁТ КАРТИНКА ЛЕПЕСТКА. Краска у них
-		# одна, а выходило разное: лепесток идёт картинкой и она его притеняет,
-		# тело картинки не имеет вовсе. Равнять надо ВЫХОД, а не краску.
 		_emit_globe(st, top + tip * (red_l * 0.5), tip, red_w,
 			red_l / maxf(red_w * 2.0, 0.00001),
-			poppy_paint(salt, def) * petal_tone * shade, side, stage,
-			int(def.get("bud_sides", 8)), int(def.get("bud_rings", 5)))
+			poppy_paint(salt, def) * shade, side, stage,
+			int(def.get("bud_sides", 8)), int(def.get("bud_rings", 5)), true)
 	# ЗАКРЫТЫЙ БУТОН — ТЕЛО, РАСКРЫТЫЕ СТВОРКИ — ВОГНУТЫЕ ЧАШИ.
 	#
 	# Её слово 09.09.2026: «створки бутона не должны быть объёмными телами. Когда
@@ -4855,7 +4894,7 @@ func _emit_poppy_bud(st: SurfaceTool, def: Dictionary,
 	# друга. Тело сходит на нет по мере раскола, чаши набирают длину и отходят —
 	# на любой доле раскола сумма читается целым бутоном, а не подменой одного
 	# другим. Резкой смены нет нигде.
-	var shell: Color = stem_c.lightened(0.05)
+	var shell: Color = _toned_srgb(stem_c.lightened(0.05))
 	if sp < 0.98:
 		# ТЕЛО ОТСТУПАЕТ ОТ ВЕРХУШКИ, А НЕ ХУДЕЕТ.
 		#
@@ -5112,10 +5151,10 @@ func _emit_stem_specks(st: SurfaceTool, def: Dictionary,
 # заметно дешевле, чем щетина, которую мы этим же заходом сняли.
 func _emit_globe(st: SurfaceTool, at: Vector3, along: Vector3, wide: float,
 		squash: float, tint: Color, axis: Vector3, stage: int,
-		sides: int = 8, rings: int = 5) -> void:
+		sides: int = 8, rings: int = 5, poppy_bud: bool = false) -> void:
 	if wide <= 0.0 or sides < 3 or rings < 2:
 		return
-	st.set_uv2(Vector2(float(BARK_COL) / float(COLS), float(stage) / float(STAGES)))
+	st.set_uv2(Vector2(float(BARK_COL) / float(COLS), -0.25 if poppy_bud else float(stage) / float(STAGES)))
 	st.set_color(tint.srgb_to_linear())
 	var side_v: Vector3 = along.cross(axis)
 	if side_v.length_squared() < 0.000001:
@@ -5137,7 +5176,7 @@ func _emit_globe(st: SurfaceTool, at: Vector3, along: Vector3, wide: float,
 			# Нормаль сплюснутого шара — не то же, что направление от середины:
 			# по высоте её надо растянуть ровно во столько раз, во сколько тело
 			# сплющено, иначе свет ложится как на шар и бок читается плоским.
-			norms.append((dir * sin(phi) + along * (cos(phi) / maxf(squash, 0.05)))
+			norms.append((dir * sin(phi) - along * (cos(phi) / maxf(squash, 0.05)))
 				.normalized())
 	_emit_band_grid(st, rows, norms, rings + 1, sides + 1)
 
@@ -5532,7 +5571,7 @@ func plant_at(pos: Vector3, id: String) -> int:
 		return -1
 	var pid: int = _create(spot, id, 0.15, bulk)
 	# ПОСАЖЕННОЕ СРАЗУ НЕМНОГО ВЫРАСТАЕТ (решение пользователя 2026-08-29) — см.
-	# `PLANT_GIFT`. Одно на все виды: «не имеет значения, что за растение».
+	# `PLANT_GIFT`.
 	gift_to(pid)
 	if pid >= 0:
 		last_sown.append(pid)
@@ -7524,15 +7563,6 @@ func _beat_plant(pid: int) -> void:
 		if _is_stem(def):
 			_sprout_try += 1
 		var target := _sprout_from(pid, p, def)
-		# НЕ ПРОЙДЁТ ЛИ ЭТО КОЛЕНО СКВОЗЬ ЧУЖУЮ ВЕТВЬ (её решение 02.09.2026).
-		# Спрашиваем ЗДЕСЬ, а не внутри поиска: место уже выбрано, и проверка
-		# идёт один раз на удачную попытку, а не на каждую из шести сторон.
-		# Метёлки правило не касается — она висит свободно и ни во что не
-		# вплетается.
-		if not target.is_empty() and _is_stem(def) \
-				and int(target.get("bloom", 0)) <= 0 \
-				and _stem_blocked(pid, p, target, def):
-			target = _no_spot(def, 7)
 		if not target.is_empty():
 			if _is_stem(def):
 				_sprout_win += 1
@@ -7578,9 +7608,16 @@ func _beat_plant(pid: int) -> void:
 
 
 func _beat_birth(s: Array) -> void:
+	var def: Dictionary = PlantsData.ITEMS[String(s[1])]
+	var from: int = int(s[3])
+	if _is_stem(def) and int(s[0].get("bloom", 0)) <= 0 and patches.has(from):
+		if _stem_blocked(from, patches[from], s[0], def):
+			_sprout_win -= 1
+			_no_spot(def, WHY_RODE)
+			return
 	# Звено лианы садится ВПЛОТНУЮ к родителю — на то она и нить. Запрет на
 	# тесноту писался под ковёр мха, где две кочки в одной точке — это брак.
-	if _is_stem(PlantsData.ITEMS[String(s[1])]) \
+	if _is_stem(def) \
 			or not _crowded(s[0]["pos"], float(s[2]), String(s[1])):
 		var kid: int = _create(s[0], s[1], 0.05, float(s[2]), int(s[3]))
 		# ОСТАТОК ПОДАРКА ПЕРЕХОДИТ К КОНЧИКУ. У лианы свободно растёт только
@@ -7663,7 +7700,7 @@ func _sprout_from(pid: int, p: Dictionary, def: Dictionary) -> Dictionary:
 		if int(p.get("hangs", 0)) > 0:
 			var down: Dictionary = _hang_step(p, def, Vector3.ZERO, bend_max,
 				int(p["hangs"]) + 1)
-			if not down.is_empty():
+			if not down.is_empty() and not _stem_blocked(pid, p, down, def):
 				return down
 		# КРОМКУ ИЩЕМ ГЕОМЕТРИЕЙ, А НЕ ВЫСОТОЙ.
 		#
@@ -7690,7 +7727,7 @@ func _sprout_from(pid: int, p: Dictionary, def: Dictionary) -> Dictionary:
 				* float(p.get("free_k", 1.0)):
 			_hang_try += 1
 			var over: Dictionary = _hang_step(p, def, Vector3.ZERO, bend_max, 1)
-			if not over.is_empty():
+			if not over.is_empty() and not _stem_blocked(pid, p, over, def):
 				_hang_win += 1
 				return over
 	var tries: int = maxi(int(def.get("support_tries", 1)), int(def.get("spread_choices", 1)))
@@ -7711,6 +7748,11 @@ func _sprout_from(pid: int, p: Dictionary, def: Dictionary) -> Dictionary:
 		var spot: Dictionary = _one_sprout(pid, p, def)
 		if spot.is_empty():
 			continue
+		if _is_stem(def) and _stem_blocked(pid, p, spot, def):
+			spot = _ride_over(pid, p, spot, def)
+			if spot.is_empty():
+				_no_spot(def, WHY_RODE)
+				continue
 		if tries == 1:
 			return spot
 		# Случайность оставляем заметной: без неё все звенья ходят по одной и той
@@ -8134,37 +8176,9 @@ func _one_sprout(pid: int, p: Dictionary, def: Dictionary) -> Dictionary:
 		if real.length_squared() > 0.000001 \
 				and came.angle_to(real.normalized()) > bend_max:
 			return _no_spot(def, WHY_BEND)
-	if _is_stem(def):
-		var rode: Dictionary = _ride_over(pid, p, spot, def)
-		if rode != spot:
-			# ПЕРЕЛЕЗАНИЕ СДВИГАЕТ ТОЧКУ, а значит и поворот на стыке. Проверяем
-			# заново: иначе предел излома обходится с чёрного хода (замерено:
-			# 68° при мерке 60°). Не вышло — отказываем целиком, попыток хватает.
-			if came != Vector3.ZERO and bend_max < PI:
-				var moved: Vector3 = Vector3(rode["pos"]) - Vector3(p["pos"])
-				if moved.length_squared() < 0.000001 \
-						or came.angle_to(moved.normalized()) > bend_max:
-					return _no_spot(def, WHY_RODE)
-			spot = rode
-		# ВРАСТАТЬ В ЧУЖОЙ ПОБЕГ НЕЛЬЗЯ (решение пользователя 2026-08-28), и
-		# спрашиваем это ПОСЛЕДНИМ, когда точка уже сдвинута перелезанием.
-		#
-		# ГРАБЛИ, свои же и в третий раз: сперва я поставил проверку ПЕРЕД
-		# перелезанием и, найдя врастание, двигал точку сам. Сдвинутую точку
-		# никто уже не мерил на излом — предел обходился с чёрного хода, и
-		# самопроверка доложила 66.8° при мерке 60. Всякий сдвиг точки обязан
-		# проходить проверку излома заново; проще не двигать её самому вовсе.
-		#
-		# Перелезание уже попробовало разойтись с толстым соседом. Не вышло —
-		# значит, сосед нам вровень или тоньше, и лезть в него нельзя: отказываем,
-		# попыток у отростка хватает.
-		var inside: int = _in_other_stem(pid, p, spot, def)
-		if inside == WHY_BODY:
-			_no_spot(def, WHY_BODY)
-			spot = spot.duplicate()
-			spot["into"] = true
-		elif inside >= 0:
-			return _no_spot(def, inside)
+	if _is_stem(def) and _stem_in_foreign_body(p, spot, def):
+		_no_spot(def, WHY_BODY)
+		spot["into"] = true
 	return spot
 
 
@@ -8305,40 +8319,29 @@ func _bud_near(at: Vector3, gap: float) -> bool:
 	return false
 
 
-# ВЕТВИ БОЛЬШЕ НЕ ПРОХОДЯТ СКВОЗЬ ДРУГ ДРУГА — её решение 02.09.2026 по кадру:
-# «если стебли лозы разошлись при ветвлении, то они больше не могут пересекаться
-# телами, но могут оплетать друг друга или обходить в любом свободном
-# направлении. Главная проблема — сейчас ветви растут насквозь друг друга».
-#
-# ПРЕЖДЕ ЭТО БЫЛО ТОЛЬКО ПРЕДПОЧТЕНИЕМ. `_stem_crowd` убавляет привлекательность
-# места, где своя же лоза уже есть, — и там прямо записано, что «пересечения от
-# этого не исчезают, а становятся редкими». Стали редкими и всё равно видны:
-# на её кадре плети идут одна сквозь другую. Предпочтение здесь не работает по
-# природе своей — когда все стороны плохи, лучшая из плохих всё равно выбирается.
-# Нужен ЗАПРЕТ, и вот он.
-#
-# МЕРИМ КОЛЕНО О КОЛЕНО, А НЕ ТОЧКУ О ТОЧКУ. Звено — это трубка от родителя, и
-# сквозь чужую трубку она проходит СЕРЕДИНОЙ, а концы при этом стоят далеко от
-# чужих концов: проверка по одним лишь узлам пропустила бы ровно тот случай,
-# ради которого пишется.
-#
-# СВОЯ СОБСТВЕННАЯ СПИНА НЕ В СЧЁТ — те же восемь звеньев назад, что и у
-# `_stem_crowd`, и по той же причине: побег изгибается, и его же недавние звенья
-# оказываются рядом. Считай их помехой — и лоза встанет, едва повернув.
-#
-# БРАТЬЯ ПО РАЗВИЛКЕ ТОЖЕ: у самой развилки два побега сходятся в одном узле по
-# построению, и запрет там означал бы запрет ветвиться вовсе.
-#
-# ЗАЗОР НЕ ВПЛОТНУЮ (`STEM_SNUG`). Полная сумма толщин запрещала бы и касание —
-# а она разрешила оплетать: у живой лозы плети лежат друг на друге. Пятая часть
-# нахлёста читается касанием, а не проходом насквозь.
-func _stem_blocked(pid: int, p: Dictionary, spot: Dictionary,
-		def: Dictionary) -> bool:
-	var a: Vector3 = p["pos"]
-	var b: Vector3 = spot["pos"]
-	# Толщину нового звена берём по родителю: своей ноши у него ещё нет, а толще
-	# родителя оно и не станет — ноша копится снизу вверх.
-	var r_new: float = _stem_r(p, def)
+func _stem_full_r(def: Dictionary, order: int) -> float:
+	return _shown_r(float(def.get("stem_thick", 0.030))
+		* maxf(GEN_FLOOR, pow(GEN_STEP, float(order))))
+
+
+func _stem_clearance_ring(p: Dictionary, def: Dictionary, from: int, order: int) -> Dictionary:
+	var r: float = _stem_full_r(def, order)
+	var minimum: float = _shown_r(float(def.get("stem_thin", 0.005))
+		* maxf(GEN_FLOOR, pow(GEN_STEP, float(order))))
+	var ring: Dictionary = _stem_ring_at(p, p["nrm"], r, Vector3.ZERO, Vector3.ZERO, from)
+	ring["r"] = r + maxf(r - minimum, 0.0) * (STEM_LIFT - 1.0)
+	if def.has("stem_smooth"):
+		ring["r"] += _stem_max(def) * 0.15
+	return ring
+
+
+func _stem_blocked(pid: int, p: Dictionary, spot: Dictionary, def: Dictionary) -> bool:
+	var start: Dictionary = _stem_clearance_ring(p, def, int(p.get("from", -1)),
+		int(p.get("order", 0)))
+	var end: Dictionary = _stem_clearance_ring(spot, def, pid, _gen_of(spot, pid))
+	var a: Vector3 = start["at"]
+	var b: Vector3 = end["at"]
+	var mine: float = maxf(start["r"], end["r"])
 	var skip: Dictionary = {pid: true}
 	var back: int = pid
 	for _i in range(CROWD_BACK):
@@ -8346,29 +8349,45 @@ func _stem_blocked(pid: int, p: Dictionary, spot: Dictionary,
 		if not patches.has(back):
 			break
 		skip[back] = true
-	var up_of_me: int = int(p.get("from", -1))
-	var node: Vector3i = main.grid.node_of(int(spot["cell"]))
-	for dx in range(-1, 2):
-		for dy in range(-1, 2):
-			for dz in range(-1, 2):
-				var c: int = main.grid.node_seed(node + Vector3i(dx, dy, dz))
-				if c < 0:
-					continue
-				for other in by_cell.get(c, {}):
-					if skip.has(other) or other == up_of_me \
-							or not patches.has(other):
+	var padding: Vector3 = Vector3.ONE * COARSE
+	var lo: Vector3i = _coarse_key(a.min(b) - padding)
+	var hi: Vector3i = _coarse_key(a.max(b) + padding)
+	for x in range(lo.x, hi.x + 1):
+		for y in range(lo.y, hi.y + 1):
+			for z in range(lo.z, hi.z + 1):
+				for other in _coarse.get(Vector3i(x, y, z), {}):
+					if skip.has(other):
 						continue
 					var q: Dictionary = patches[other]
-					var qdef: Dictionary = PlantsData.ITEMS[q["id"]]
-					if not _is_stem(qdef) or q.has("bush"):
-						continue
 					var up: int = int(q.get("from", -1))
-					if up == pid or not patches.has(up):
-						continue          # брат по развилке или корень без колена
-					var keep: float = (r_new + _stem_r(q, qdef)) * STEM_SNUG
-					if _seg_gap(a, b, patches[up]["pos"], q["pos"]) < keep:
-						return true
+					if up == pid or q.has("bush") or int(q.get("bloom", 0)) > 0 \
+							or not patches.has(up):
+						continue
+					var qdef: Dictionary = PlantsData.ITEMS[q["id"]]
+					if not _is_stem(qdef):
+						continue
+					var reach: float = _stem_max(qdef)
+					if _to_seg(q["pos"], a, b) > reach * 2.0 + mine:
+						continue
+					var parent: Dictionary = patches[up]
+					var head: Dictionary = _stem_clearance_ring(q, qdef, up,
+						int(q.get("order", 0)))
+					var foot: Dictionary = _stem_clearance_ring(parent, qdef,
+						int(parent.get("from", -1)), int(parent.get("order", 0)))
+					var keep: float = mine + maxf(foot["r"], head["r"])
+					var c: Vector3 = foot["at"]
+					var d: Vector3 = head["at"]
+					if c.distance_to(d) > reach:
+						continue
+					var gap: float = _seg_gap(a, b, c, d)
+					if gap >= keep:
+						continue
+					var at_start: float = _to_seg(a, c, d)
+					if gap > 0.001 and gap + 0.0001 >= at_start and _to_seg(b, c, d) > at_start:
+						continue
+					return true
 	return false
+
 
 
 # КРАТЧАЙШЕЕ РАССТОЯНИЕ МЕЖДУ ДВУМЯ ОТРЕЗКАМИ. Ищем пару ближайших точек по
@@ -8387,7 +8406,7 @@ func _seg_gap(a1: Vector3, b1: Vector3, a2: Vector3, b2: Vector3) -> float:
 	var den: float = uu * vv - uv * uv
 	var s: float = 0.0
 	var t: float = 0.0
-	if den > 0.000001:
+	if den > uu * vv * 0.000001:
 		s = clampf((uv * vw - vv * uw) / den, 0.0, 1.0)
 	if vv > 0.000001:
 		t = clampf((uv * s + vw) / vv, 0.0, 1.0)
@@ -9103,122 +9122,53 @@ func _hang_step(p: Dictionary, def: Dictionary, way: Vector3,
 		"hangs": hangs, "hang_max": most, "hang_free": from_free}
 
 
-# МОЛОДОЙ ПОБЕГ ПЕРЕЛЕЗАЕТ ЧЕРЕЗ СТАРЫЙ, А НЕ ПРОХОДИТ СКВОЗЬ (решение
-# пользователя 2026-08-20). На кадре тонкие ветви ныряли прямо в толстый ствол.
-#
-# Ищем поблизости своё же звено ТОЛЩЕ нашего и, если новое место попадает в его
-# тело, кладём точку ему НА СПИНУ — вдоль его нормали, на сумму радиусов с
-# зазором. Звено при этом перестаёт быть привязанным к земле (`air`), иначе
-# пересадка при правке рельефа стащит его обратно вниз.
-#
-# Только толще: иначе два побега одинаковой толщины начнут вечно залезать друг на
-# друга, и получится не лоза, а слоёный пирог.
-func _ride_over(pid: int, p: Dictionary, spot: Dictionary,
-		def: Dictionary) -> Dictionary:
-	var mine: float = lerpf(float(def.get("stem_thin", 0.005)),
-		float(def.get("stem_thick", 0.075)),
-		pow(clampf(float(p.get("load", 0)) / maxf(1.0,
-			float(def.get("load_full", 120.0))), 0.0, 1.0), 0.35))
+func _ride_over(pid: int, p: Dictionary, spot: Dictionary, def: Dictionary) -> Dictionary:
+	var a: Vector3 = p["pos"]
+	var nrm: Vector3 = spot["nrm"]
+	var rise: float = _stem_full_r(def, _gen_of(spot, pid)) + RIDE_GAP
+	var bend_max: float = deg_to_rad(float(def.get("bend_max", 180.0)))
+	var parent: Dictionary = patches.get(int(p.get("from", -1)), {})
+	for step in [0.5, 1.0, 1.5, 2.0, 3.0, 4.0]:
+		var b: Vector3 = Vector3(spot["pos"]) + nrm * (rise * float(step))
+		var delta: Vector3 = b - a
+		if delta.length_squared() < 0.000001 or delta.length() > _stem_max(def):
+			continue
+		if not parent.is_empty():
+			var came: Vector3 = a - Vector3(parent["pos"])
+			if came.length_squared() > 0.000001 and came.angle_to(delta) > bend_max:
+				continue
+		var cell: int = main.grid.cell_at(b)
+		if cell < 0 or not main.grid.in_play(cell) or not _path_clear(a, b):
+			continue
+		var raised: Dictionary = spot.duplicate()
+		raised.merge({"pos": b, "cell": cell, "air": true, "rode": true}, true)
+		if not _stem_blocked(pid, p, raised, def):
+			raised["into"] = _stem_in_foreign_body(p, raised, def)
+			return raised
+	return {}
+
+
+func _stem_in_foreign_body(p: Dictionary, spot: Dictionary, def: Dictionary) -> bool:
 	var at: Vector3 = spot["pos"]
-	var skip: int = int(p.get("from", -1))
-	var node: Vector3i = main.grid.node_of(int(spot["cell"]))
-	var best: int = -1
-	var best_r: float = mine * RIDE_THICKER
-	for dx in range(-1, 2):
-		for dy in range(-1, 2):
-			for dz in range(-1, 2):
-				var c: int = main.grid.node_seed(node + Vector3i(dx, dy, dz))
-				if c < 0:
-					continue
-				for other in by_cell.get(c, {}):
-					if other == pid or other == skip or not patches.has(other):
-						continue
-					var q: Dictionary = patches[other]
-					if String(q["id"]) != String(p["id"]) or q.has("bush"):
-						continue
-					var his: float = float(_stem_ring(q, def)["r"])
-					if his <= best_r:
-						continue
-					if at.distance_to(q["pos"]) > his + mine:
-						continue
-					best = other
-					best_r = his
-	if best < 0:
-		return spot
-	var over: Dictionary = patches[best]
-	var lift: Vector3 = Vector3(over["nrm"])
-	return {"pos": Vector3(over["pos"]) + lift * (best_r + mine + RIDE_GAP),
-		"nrm": lift, "cell": int(over["cell"]), "air": true, "rode": true}
-
-
-# НЕ ВРАСТАЕТ ЛИ НОВОЕ ЗВЕНО В ЧУЖОЙ ПОБЕГ (решение пользователя 2026-08-28:
-# «добавь проверку перед рождением лозы — она не должна врастать в другие
-# побеги»).
-#
-# Перелезание (`_ride_over`) этого не закрывает: оно поднимает точку на спину
-# соседа ТОЛЬКО если сосед заметно ТОЛЩЕ (`RIDE_THICKER`). Побеги равной или
-# близкой толщины проходили друг сквозь друга — на кадре это два ствола, слипшихся
-# в один комок, из которого торчат листья.
-#
-# Меряем не до точки соседа, а до его КОЛЕНА: звено рисуется трубкой от родителя
-# к себе, и врасти можно в середину этой трубки, а не только в её конец.
-# Терпимость `GROW_TOUCH` — касание побегов дело обычное и правильное, лоза же
-# вьётся; ловим погружение.
-const GROW_TOUCH: float = 0.55       # какую долю суммы радиусов прощаем
-
-func _in_other_stem(pid: int, p: Dictionary, spot: Dictionary,
-		def: Dictionary) -> int:
-	var at: Vector3 = spot["pos"]
-	var my_id: String = String(p["id"])
 	var me: Vector3 = _space_of(def, float(p["bulk"]), false)
-	var body: bool = false
-	var mine: float = lerpf(float(def.get("stem_thin", 0.005)),
-		float(def.get("stem_thick", 0.075)),
-		pow(clampf(float(p.get("load", 0)) / maxf(1.0,
-			float(def.get("load_full", 120.0))), 0.0, 1.0), 0.35))
-	# Своих ближайших предков не считаем: с ними звено соприкасается по
-	# построению, на то они и цепь.
-	var skip: Dictionary = {pid: true}
-	var back: int = pid
-	for _i in range(2):
-		back = int(patches[back].get("from", -1))
-		if not patches.has(back):
-			break
-		skip[back] = true
 	var node: Vector3i = main.grid.node_of(int(spot["cell"]))
 	for dx in range(-1, 2):
 		for dy in range(-1, 2):
 			for dz in range(-1, 2):
 				var c: int = main.grid.node_seed(node + Vector3i(dx, dy, dz))
-				if c < 0:
-					continue
 				for other in by_cell.get(c, {}):
-					if skip.has(other) or not patches.has(other):
-						continue
 					var q: Dictionary = patches[other]
-					var qid: String = String(q["id"])
-					var qdef: Dictionary = PlantsData.ITEMS[qid]
-					if not _is_stem(qdef) or q.has("bush"):
-						# И В ЧУЖОЕ РАСТЕНИЕ — ТОЖЕ (её правило 07.10.2026, `X_SNUG`):
-						# в кочку, в стебли мака у земли, в основание чужого куста.
-						if qid != my_id and not body:
-							var need: float = _apart_x(me, _space_of(qdef,
-								float(q["bulk"]), q.has("bush")))
-							if at.distance_squared_to(q["pos"]) < need * need:
-								body = true
+					if q["id"] == p["id"]:
 						continue
-					var up: int = int(q.get("from", -1))
-					if skip.has(up):
+					var qdef: Dictionary = PlantsData.ITEMS[q["id"]]
+					if _is_stem(qdef) and not q.has("bush"):
 						continue
-					var his: float = float(_stem_ring(q, def)["r"])
-					var keep: float = (his + mine) * GROW_TOUCH
-					var far: float = at.distance_to(Vector3(q["pos"]))
-					if patches.has(up):
-						far = minf(far, _to_seg(at, Vector3(patches[up]["pos"]),
-							Vector3(q["pos"])))
-					if far < keep:
-						return WHY_INSIDE
-	return WHY_BODY if body else -1
+					var need: float = _apart_x(me, _space_of(qdef,
+						float(q["bulk"]), q.has("bush")))
+					if at.distance_squared_to(q["pos"]) < need * need:
+						return true
+	return false
+
 
 
 # Расстояние от точки до отрезка — тем же счётом, что и у жилок листа, только в
@@ -9287,12 +9237,12 @@ const BURST_MAX: float = 9.0
 # обычный рост: кочка на глазах наливается, лоза выпускает первые звенья.
 #
 # Течёт он и при остановленном времени — это ответ на действие руки, а не ход
-# мира. Ровно столько же, сколько потолок у кисти: два счёта тут были бы двумя
-# правдами об одном и том же.
+# мира.
 #
 # РАСПОЛЗАНИЮ ЭТОГО НЕ ДАЁТСЯ. Отросток — не посадка: он идёт сам, десятками, и
 # толчок каждому был бы просто общим ускорением роста втрое.
-const PLANT_GIFT: float = BURST_MAX
+const PLANT_GIFT: float = 18.0
+const PLANT_GIFT_PACE: float = 6.0
 # =============================================================================
 #  РОДИВШЕЕСЯ НА СТЫКЕ РАЗВОРАЧИВАЕТСЯ САМО
 # =============================================================================
@@ -9328,6 +9278,17 @@ var unfold_pace: float = UNFOLD_PACE
 
 func _burst_pace(p: Dictionary) -> float:
 	return unfold_pace if bool(p.get(UNFOLD, false)) else BURST_PACE
+
+
+func _plant_gift_extra(p: Dictionary) -> float:
+	if bool(p.get(UNFOLD, false)):
+		return 0.0
+	return maxf(float(p["burst"]) - BURST_MAX, 0.0)
+
+
+func _burst_duration(p: Dictionary) -> float:
+	var extra: float = _plant_gift_extra(p)
+	return extra / PLANT_GIFT_PACE + (float(p["burst"]) - extra) / _burst_pace(p)
 # Пометка «этот организм разворачивается сам» — по ней запас переходит отросткам.
 const UNFOLD: String = "unfold"
 # ТОЧКА РОСТА — НЕ РАСТЕНИЕ ЦЕЛИКОМ (решение пользователя 2026-08-28).
@@ -9411,15 +9372,16 @@ func _can_fork(p: Dictionary, def: Dictionary) -> bool:
 		if rooted else float(def.get("branch_until", 0.7)))
 
 
-# Толчок ОДНОМУ растению, по номеру. Тем же подарком, что раздаёт кисть, и с тем
-# же потолком; заводим и её сердце, иначе при стоящем времени подарок пролежал бы
+# Толчок ОДНОМУ растению, по номеру. Заводим сердце всплеска, иначе при
+# стоящем времени подарок пролежал бы
 # нетронутым до первого мазка.
-func gift_to(pid: int, secs: float = PLANT_GIFT) -> void:
-	if secs <= 0.0 or not patches.has(pid):
+func gift_to(pid: int) -> void:
+	if not patches.has(pid):
 		return
 	var p: Dictionary = patches[pid]
-	p["burst"] = minf(float(p.get("burst", 0.0)) + secs, BURST_MAX)
-	_burst_left = maxf(_burst_left, BURST_MAX / BURST_PACE + TICK)
+	var def: Dictionary = PlantsData.ITEMS[String(p["id"])]
+	p["burst"] = float(def.get("plant_gift", PLANT_GIFT))
+	_burst_left = maxf(_burst_left, _burst_duration(p) + TICK)
 
 
 # РАЗВЕРНУТЬСЯ САМО, НЕ СПРАШИВАЯ КИСТЬ (её решение 2026-10-01) — см. длинную
@@ -9530,7 +9492,9 @@ func burst_at(at: Vector3, radius: float, gift: float = BURST_GIFT) -> void:
 func _burst_take(p: Dictionary, gift: float) -> float:
 	if gift <= 0.0 or not p.has("burst"):
 		return 0.0
-	var take: float = minf(float(p["burst"]), gift * _burst_pace(p))
+	var extra: float = minf(_plant_gift_extra(p), gift * PLANT_GIFT_PACE)
+	var left: float = maxf(gift - extra / PLANT_GIFT_PACE, 0.0)
+	var take: float = extra + minf(float(p["burst"]) - extra, left * _burst_pace(p))
 	var rest: float = float(p["burst"]) - take
 	if rest <= 0.001:
 		p.erase("burst")
@@ -9626,7 +9590,7 @@ func import_garden(d: Dictionary) -> void:
 		# (`BORN_UNFOLD`), после загрузки стоял бы до первого мазка кистью.
 		var kept: float = float(patches[pid].get("burst", 0.0))
 		if kept > 0.0:
-			_burst_left = maxf(_burst_left, kept / _burst_pace(q) + TICK)
+			_burst_left = maxf(_burst_left, _burst_duration(patches[pid]) + TICK)
 		_coarse_add(pid, patches[pid])
 		_mark_cell(cell)
 	if state_test != "":
@@ -11022,14 +10986,9 @@ const ROOT_BEND: int = 4                    # на сколько колец р�
 # наружу, и лоза читалась «начинающейся со среза».
 const ROOT_DEEP: float = 0.06
 const TIP_DOME: float = 0.85                # высота куполка на кончике, в радиусах
-const RIDE_THICKER: float = 1.25            # во сколько раз чужое звено должно быть толще
 const RIDE_GAP: float = 0.004               # зазор при переползании, м
 # Сколько своих же звеньев вверх по цепи побег не считает теснотой — см.
 # `_stem_crowd`. Спираль замыкается через пять-восемь звеньев, отсюда и число.
-# Насколько плотно колёна могут лежать друг на друге: доля суммы толщин, ниже
-# которой считается проходом насквозь. См. `_stem_blocked`.
-const STEM_SNUG: float = 0.80
-
 const CROWD_BACK: int = 8
 # А по стольким звеньям меряется закрутка — см. `vine_stats`. Виток спирали на
 # кадре укладывался примерно в дюжину звеньев.
@@ -12693,8 +12652,10 @@ func _emit_bush_body(st: SurfaceTool, p: Dictionary, def: Dictionary, base: Vect
 	var bark: Color = Color(def.get("stem_color", green))
 	var foot_young: Color = bark.lerp(green, 0.55)
 	var mid_c: Color = green * shade
-	var tip_c: Color = green.lerp(Color(def.get("tip_red", green)),
-		float(def.get("tip_red_mix", 0.5))) * shade
+	var tip_red: Color = def.get("tip_red", green)
+	var tip_cool: Color = def.get("shoot_tip_cool", tip_red)
+	var tip_warm: Color = def.get("shoot_tip_warm", tip_red)
+	var tip_mix: float = float(def.get("shoot_tip_mix", def.get("tip_red_mix", 0.5)))
 	var red_from: float = float(def.get("shoot_red", 0.7))
 	var r_foot: float = float(def.get("shoot_thick", 0.004)) * bulk * grow
 	var r_tip: float = float(def.get("shoot_thin", 0.0014)) * grow
@@ -12709,6 +12670,7 @@ func _emit_bush_body(st: SurfaceTool, p: Dictionary, def: Dictionary, base: Vect
 	var late: float = float(def.get("shoot_late", 0.0))
 	var rise_m: float = maxf(float(def.get("shoot_rise", 0.3)), 0.01)
 	var side_share: float = float(def.get("bush_side", 0.5))
+	var tip_fork_share: float = float(def.get("shoot_tip_fork", 0.0))
 	var shoots: Array = []
 	for i in range(many):
 		var s: int = salt + 7919 * (i + 1)
@@ -12733,9 +12695,13 @@ func _emit_bush_body(st: SurfaceTool, p: Dictionary, def: Dictionary, base: Vect
 		_bush_lift(full, base, nrm, r_a, r_tip)
 		shoots.append({"full": full, "path": _path_head(full, reach_l), "reach": reach_l,
 			"ra": r_a, "rb": r_tip, "s": s, "gen": 1})
-		if _hash01(s + 47) >= side_share:
+		var has_side: bool = _hash01(s + 47) < side_share
+		var tip_fork: bool = not has_side and _mix01(s + 181) < tip_fork_share
+		if not has_side and not tip_fork:
 			continue
 		var t2: float = lerpf(0.3, 0.55, _hash01(s + 49))
+		if tip_fork:
+			t2 = lerpf(0.72, 0.82, _mix01(s + 183))
 		var born2: float = _branch_passed(born, rise_m, t2 + FORK_LAG)
 		if m < born2:
 			continue
@@ -12748,12 +12714,13 @@ func _emit_bush_body(st: SurfaceTool, p: Dictionary, def: Dictionary, base: Vect
 		var segs2: int = maxi(6, int(float(segs) * 0.6))
 		var r2: float = lerpf(r_a, r_tip, t2) * 0.75
 		var full2: PackedVector3Array = _bush_coil(Vector3(fork[0]), out2, up,
-			reach * 0.6, rise * 0.5, turns * 0.6, coil * 0.85,
+			reach * (0.25 if tip_fork else 0.6), rise * (0.22 if tip_fork else 0.5),
+			turns * (0.2 if tip_fork else 0.6), coil * (0.28 if tip_fork else 0.85),
 			_hash01(s + 61) * TAU, -spin, segs2)
 		_bush_lift(full2, base, nrm, r2, r_tip)
 		shoots.append({"full": full2, "path": _path_head(full2, reach2_l),
 			"reach": reach2_l, "ra": r2, "rb": r_tip, "s": s + 67, "gen": 2})
-		if _hash01(s + 171) >= GEN3_SHARE:
+		if tip_fork or _hash01(s + 171) >= GEN3_SHARE:
 			continue
 		var t3: float = lerpf(0.3, 0.55, _hash01(s + 173))
 		var born3: float = _branch_passed(born2, rise2, t3 + FORK_LAG)
@@ -12773,6 +12740,8 @@ func _emit_bush_body(st: SurfaceTool, p: Dictionary, def: Dictionary, base: Vect
 	if do_shoots:
 		for sh in shoots:
 			var old: float = smoothstep(LEAF_KEEP * 0.6, 1.0, float(sh["reach"]))
+			var tip: Color = tip_cool.lerp(tip_warm, _mix01(int(sh["s"]) + 191))
+			var tip_c: Color = green.lerp(tip, tip_mix) * shade
 			_emit_shoot(st, sh["path"], float(sh["ra"]), float(sh["rb"]),
 				foot_young.lerp(bark, old * 0.85) * shade, mid_c, tip_c, red_from, stage,
 				sides)
@@ -12919,7 +12888,7 @@ func _emit_bush_heads(st: SurfaceTool, p: Dictionary, def: Dictionary, base: Vec
 	var bud_c: Color = Color(def.get("bud_color", Color(0.48, 0.58, 0.44))) * shade
 	var heart_c: Color = Color(def.get("heart_color", Color(0.66, 0.72, 0.47))) * shade
 	var pin_c: Color = Color(def.get("stamen_color", Color(0.10, 0.09, 0.11))) * shade
-	var ped_c: Color = Color(def.get("ped_color", Color(0.07, 0.06, 0.07))) * shade
+	var ped_c: Color = _toned_srgb(Color(def.get("ped_color", Color(0.30, 0.37, 0.33))) * shade)
 	var ped_r: Array = def.get("ped_many", [3, 4])
 	var organ_k: float = _organ_k(p)
 	var open_list: Array = []
@@ -13909,13 +13878,7 @@ func _emit_tuft(st: SurfaceTool, p: Dictionary, slice_i: int = 0,
 			rim_lump.append(float(rim[s]["lump"][r]))
 	var kin_n: int = kin_t.size()
 	var kin_p := PackedVector3Array(kin_t)
-	# У МАХА ТЕЛА НЕТ: стебельки стоят прямо на земле (тёмная гуща под ними на кадре
-	# читалась угловатыми плитами). Поле тела он всё же знает — по нему стебельки
-	# решают, докуда тянуться (`_emit_sedum`).
-	if def.has("sedum"):
-		_emit_sedum(st, p, def, centre, up, span, high, k, cut, rim_mid, rim_off,
-			kin_p, kin_r, kin_top, kin_weld, blend)
-		return true
+	var body_rise: float = float(def.get("body_rise_k", 1.0))
 	var pts := PackedVector3Array()
 	pts.resize(rings * SECTORS)
 	for r in range(rings):
@@ -13972,7 +13935,7 @@ func _emit_tuft(st: SurfaceTool, p: Dictionary, slice_i: int = 0,
 			# Утапливаем в землю только ТАМ, ГДЕ ОБОД И ПРАВДА ЛЁГ на землю: где
 			# его поднял сосед, топить нечего — иначе в перемычке прорежется щель.
 			bump -= _ring_sink[r] * high * clampf(1.0 - bump / (0.25 * high), 0.0, 1.0)
-			pts[r * SECTORS + s] = centre + xt + up * (oh + bump)
+			pts[r * SECTORS + s] = centre + xt + up * (oh + bump * body_rise)
 	# Макушка — тоже по полю: рядом может стоять кочка крупнее, и тогда середина
 	# этой уходит под её склон, а не торчит из него бугорком.
 	var top: float = high * (0.95 + 0.10 * float(body["age"]))
@@ -13981,11 +13944,11 @@ func _emit_tuft(st: SurfaceTool, p: Dictionary, slice_i: int = 0,
 		if d < 1.0:
 			top = lerpf(top, _smax(top, kin_top[i] * _profile_fast(d), blend),
 				kin_weld[i])
-	var apex: Vector3 = centre + up * top
+	var apex: Vector3 = centre + up * (top * body_rise)
 
 	# Сторону нормали решаем по точке ВНУТРИ тела: у макушки она смотрит вверх,
 	# у крутого бока — наружу, и одна проверка на высоту тут не годится.
-	var inside: Vector3 = centre + up * (high * 0.35)
+	var inside: Vector3 = centre + up * (high * body_rise * 0.35)
 	var nrms := PackedVector3Array()
 	nrms.resize(rings * SECTORS)
 	for r in range(rings):
@@ -14102,7 +14065,11 @@ func _emit_tuft(st: SurfaceTool, p: Dictionary, slice_i: int = 0,
 		_emit_rim_fuzz(st, def, Array(pts.slice(last, last + SECTORS)),
 			Array(nrms.slice(last, last + SECTORS)), up, span, hue,
 			stage_f, m, int(p["salt"]))
-	_emit_spores(st, p, def, centre, up, span, high)
+	if def.has("sedum"):
+		_emit_sedum(st, p, def, centre, up, span, high, k, cut, rim_mid, rim_off,
+			kin_p, kin_r, kin_top, kin_weld, blend)
+	else:
+		_emit_spores(st, p, def, centre, up, span, high)
 	return true
 
 
@@ -14132,6 +14099,10 @@ func _body_col(def: Dictionary) -> int:
 # заготовок на неё `SEDUM_REDS` + 1, и стебелёк переходит к следующей на показе.
 const SEDUM_SIDES: int = 4
 const SEDUM_KINDS: int = 6
+const SEDUM_TIP_STEPS: int = 18
+const SEDUM_TIP_SPREAD: int = 2
+const SEDUM_TIP_MAP_SCALE: float = 2.1
+const SEDUM_TIP_MAP_SHIFT := Vector3(19.0, 7.0, -23.0)
 const SEDUM_REDS: int = 6
 const SEDUM_TIP: float = 0.05               # доля длины на скруглённый кончик
 const SEDUM_SINK: float = 1.6               # насколько корень утоплен в землю, в радиусах
@@ -14182,8 +14153,7 @@ func sedum_probe_reset() -> void:
 	sedum_red_sum = 0.0
 
 
-# ЗАГОТОВКА С КРАСКОЙ НА ВЕРШИНАХ — как `_tpl_get`, только помнит и цвет: у
-# стебелька он идёт от сизо-зелёного к коралловому вдоль длины.
+# ЗАГОТОВКА С КРАСКОЙ НА ВЕРШИНАХ помнит цвет и разметку вдоль стебелька.
 func _tpl_paint(key: String, build: Callable) -> Array:
 	var got = _tpl.get(key)
 	if got == null:
@@ -14194,9 +14164,10 @@ func _tpl_paint(key: String, build: Callable) -> Array:
 		var v = arrays[Mesh.ARRAY_VERTEX]
 		var n = arrays[Mesh.ARRAY_NORMAL]
 		var c = arrays[Mesh.ARRAY_COLOR]
+		var uv2 = arrays[Mesh.ARRAY_TEX_UV2]
 		got = [v if v != null else PackedVector3Array(),
 			n if n != null else PackedVector3Array(),
-			c if c != null else PackedColorArray()]
+			c if c != null else PackedColorArray(), uv2]
 		_tpl[key] = got
 	return got
 
@@ -14213,19 +14184,16 @@ func _mod_put_paint(tpl: Array, at: Vector3, frame: Basis, turn: Basis) -> void:
 	_mod_v.append_array(Transform3D(frame, at) * v)
 	_mod_n.append_array(Transform3D(turn, Vector3.ZERO) * PackedVector3Array(tpl[1]))
 	_mod_col.append_array(tpl[2])
-	var uv2s := PackedVector2Array()
-	uv2s.resize(n)
-	uv2s.fill(Vector2(float(BARK_COL) / float(COLS), 0.0))
-	_mod_uv2.append_array(uv2s)
+	_mod_uv2.append_array(tpl[3])
 	if sedum_probe:
 		@warning_ignore("integer_division")
 		sedum_tris += n / 3
 	_mod_run(n)
 
 
-func _tpl_sedum_stem(def: Dictionary, kind: int, red: int) -> Array:
-	return _tpl_paint("sedum/%s/%d/%d" % [String(def["name"]), kind, red],
-		_tpl_build_sedum_stem.bind(def, kind, red))
+func _tpl_sedum_stem(def: Dictionary, kind: int, red: int, shade: int) -> Array:
+	var key: String = "sedum/%s/%d/%d/%d" % [String(def["name"]), kind, red, shade]
+	return _tpl_paint(key, _tpl_build_sedum_stem.bind(def, kind, red, shade))
 
 
 # ЗАГОТОВКА СТЕБЕЛЬКА: по оси Y от 0 до 1, радиус 1. Бусина на каждом изгибе — её
@@ -14233,7 +14201,7 @@ func _tpl_sedum_stem(def: Dictionary, kind: int, red: int) -> Array:
 # стоят на одном кольце, перехват — между ними. Кончик тупой, скруглённый, как у
 # очитка. Кольца горизонтальны, а нормаль — по самой поверхности (производная по
 # кругу × производная вдоль), поэтому копия с любой растяжкой освещена верно.
-func _tpl_build_sedum_stem(st: SurfaceTool, def: Dictionary, kind: int, red: int) -> void:
+func _tpl_build_sedum_stem(st: SurfaceTool, def: Dictionary, kind: int, red: int, shade: int) -> void:
 	var bend_opts: Array = def.get("stem_bends", [6, 7])
 	var beads: int = maxi(2, int(bend_opts[kind % bend_opts.size()]))
 	var swell: float = float(def.get("bead_swell", 0.35))
@@ -14242,7 +14210,9 @@ func _tpl_build_sedum_stem(st: SurfaceTool, def: Dictionary, kind: int, red: int
 	var tone: float = 0.94 + 0.12 * _hash01(kind * 7919 + 31)
 	var green: Color = Color(def["stem_color"]) * tone
 	green.a = 1.0
-	var coral: Color = Color(def["tip_color"]) * (0.96 + 0.08 * _hash01(kind * 1777 + 7))
+	var cool: Color = def.get("tip_cool", def["tip_color"])
+	var warm: Color = def.get("tip_warm", def["tip_color"])
+	var coral: Color = cool.lerp(warm, float(shade) / float(SEDUM_TIP_STEPS))
 	coral.a = 1.0
 	var ph: float = PI * float(kind % 2)
 	var ph2: float = TAU * _hash01(kind * 613 + 5)
@@ -14268,6 +14238,7 @@ func _tpl_build_sedum_stem(st: SurfaceTool, def: Dictionary, kind: int, red: int
 		cs.append(Vector3(a * sin(PI * float(beads) * u + ph), t,
 			a * 0.35 * sin(PI * float(beads) * 0.5 * u + ph2)))
 	var cols: int = SEDUM_SIDES + 1
+	var bark_u := float(BARK_COL) / float(COLS)
 	var pts := PackedVector3Array()
 	var nrms := PackedVector3Array()
 	var paint := PackedColorArray()
@@ -14294,6 +14265,7 @@ func _tpl_build_sedum_stem(st: SurfaceTool, def: Dictionary, kind: int, red: int
 		for j in range(SEDUM_SIDES):
 			var a: int = i * cols + j
 			for idx in [a, a + 1, a + cols + 1, a, a + cols + 1, a + cols]:
+				st.set_uv2(Vector2(bark_u, -1.0 - pts[idx].y))
 				st.set_color(paint[idx])
 				st.set_normal(nrms[idx])
 				st.add_vertex(pts[idx])
@@ -14301,9 +14273,11 @@ func _tpl_build_sedum_stem(st: SurfaceTool, def: Dictionary, kind: int, red: int
 	var apex := Vector3(cs[rows - 1].x, 1.0, cs[rows - 1].z)
 	var last: int = (rows - 1) * cols
 	for j in range(SEDUM_SIDES):
+		st.set_uv2(Vector2(bark_u, -2.0))
 		st.set_color(tip_c)
 		st.set_normal(Vector3.UP)
 		st.add_vertex(apex)
+		st.set_uv2(Vector2(bark_u, -1.0 - ts[rows - 1]))
 		st.set_color(paint[last + j])
 		st.set_normal(nrms[last + j])
 		st.add_vertex(pts[last + j])
@@ -14381,12 +14355,24 @@ static func _sedum_frame(dir: Vector3, spin: float) -> Array:
 	return [x, x.cross(dir)]
 
 
-func _sedum_put(def: Dictionary, kind: int, red: int, root: Vector3, dir: Vector3,
+func _sedum_tip_base(centre: Vector3) -> float:
+	var at: Vector3 = centre * SEDUM_TIP_MAP_SCALE + SEDUM_TIP_MAP_SHIFT
+	var noise: float = _pod_drift.get_noise_3d(at.x, at.y, at.z)
+	var warm: float = smoothstep(-0.42, 0.42, noise)
+	return lerpf(float(SEDUM_TIP_SPREAD), float(SEDUM_TIP_STEPS - SEDUM_TIP_SPREAD), warm)
+
+
+func _sedum_tip_shade(base: float, salt: int) -> int:
+	var triangular: float = _mix01(salt + 3191) - _mix01(salt + 7621)
+	return roundi(base) + roundi(triangular * float(SEDUM_TIP_SPREAD))
+
+
+func _sedum_put(def: Dictionary, kind: int, red: int, shade: int, root: Vector3, dir: Vector3,
 		long: float, w: float, spin: float) -> void:
 	var xz: Array = _sedum_frame(dir, spin)
 	var x: Vector3 = xz[0]
 	var z: Vector3 = xz[1]
-	_mod_put_paint(_tpl_sedum_stem(def, kind, red), root,
+	_mod_put_paint(_tpl_sedum_stem(def, kind, red, shade if red > 0 else 0), root,
 		Basis(x * w, dir * long, z * w), Basis(x / w, dir / long, z / w))
 
 
@@ -14420,6 +14406,7 @@ func _emit_sedum(st: SurfaceTool, p: Dictionary, def: Dictionary, centre: Vector
 	var grow: float = maxf(float(def.get("stem_grow", 0.3)), 0.01)
 	var fork: float = float(def.get("branch_many", 1.0))
 	var turn0: float = _hash01(salt + 311)
+	var tip_base: float = _sedum_tip_base(centre)
 	for i in range(many):
 		# ПО ОДНОМУ, ОТ СЕРЕДИНЫ К КРАЮ: и срок выхода, и место по спирали идут по
 		# номеру стебелька.
@@ -14450,7 +14437,8 @@ func _emit_sedum(st: SurfaceTool, p: Dictionary, def: Dictionary, centre: Vector
 		var age: float = clampf((m - birth) / maxf(1.0 - birth, 0.01), 0.0, 1.0)
 		var red: int = clampi(int(round(age * float(SEDUM_REDS))), 0, SEDUM_REDS)
 		var kind: int = int(_hash01(hs + 11) * float(SEDUM_KINDS)) % SEDUM_KINDS
-		_sedum_put(def, kind, red, root, dir, long + w * SEDUM_SINK, w,
+		_sedum_put(def, kind, red, _sedum_tip_shade(tip_base, hs), root, dir,
+			long + w * SEDUM_SINK, w,
 			TAU * _hash01(hs + 13))
 		if sedum_probe:
 			sedum_stems += 1
@@ -14483,7 +14471,8 @@ func _emit_sedum(st: SurfaceTool, p: Dictionary, def: Dictionary, centre: Vector
 			var bage: float = clampf((m - bb) / maxf(1.0 - bb, 0.01), 0.0, 1.0)
 			_sedum_put(def, (kind + 1 + j) % SEDUM_KINDS,
 				clampi(int(round(bage * float(SEDUM_REDS))), 0, SEDUM_REDS),
-				base - bdir * bw, bdir, blong + bw, bw, TAU * _hash01(hb + 5))
+				_sedum_tip_shade(tip_base, hb), base - bdir * bw, bdir, blong + bw, bw,
+				TAU * _hash01(hb + 5))
 			if sedum_probe:
 				sedum_twigs += 1
 	# КОРОБОЧКИ — КАК У МХА: на своей ножке, с той же ступени, тем же счётом и
@@ -14662,7 +14651,9 @@ func _spore_count(p: Dictionary, def: Dictionary) -> int:
 	if _pod_drift != null:
 		var at: Vector3 = p["pos"]
 		var n: float = _pod_drift.get_noise_3d(at.x, at.y, at.z)
-		want *= POD_TOP * smoothstep(-0.32, 0.28, n)
+		var edges: Array = def.get("spore_drift_edges", [-0.32, 0.28])
+		var low: float = float(def.get("spore_drift_floor", 0.0))
+		want *= lerpf(low, POD_TOP - low, smoothstep(float(edges[0]), float(edges[1]), n))
 	var bloom_k: float = _bloom_k(p, def)
 	if bloom_k != 1.0:
 		want *= bloom_k

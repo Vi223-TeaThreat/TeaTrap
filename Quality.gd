@@ -77,6 +77,7 @@ func _index_of(id: String) -> int:
 func apply() -> void:
 	var lv: Dictionary = LEVELS[level]
 	main.sky_env.ssao_enabled = bool(lv["ssao"])
+	main.sky_env.ssil_enabled = level == 0 and RenderingServer.get_current_rendering_method() == "forward_plus"
 	var vp: Viewport = main.get_viewport()
 	# В пробе пикселя сглаживание снято нарочно (`--pixel`), его не возвращаем.
 	if main.pixel_zoom <= 0:

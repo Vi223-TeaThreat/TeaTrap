@@ -33,11 +33,12 @@ render_mode cull_disabled, diffuse_lambert, specular_disabled;
 // =============================================================================
 
 uniform sampler2D blades : source_color, filter_nearest, repeat_disable;
-// Карту нормалей читаем БЕЗ `source_color`: в ней не цвет, а направления, и
-// перевод из гаммы в линейное их бы перекосил. Ближней точкой, как и цвет: у
+// Карту читаем БЕЗ `source_color`: в ней наклон поверхности (RG) и просвет (B),
+// и перевод из гаммы в линейное их бы перекосил. Ближней точкой, как и цвет: у
 // пиксельного мха рельеф обязан ложиться теми же квадратами, что и зелень, —
 // иначе свет размазывает то, что цвет держит острым.
 uniform sampler2D bumps : filter_nearest, repeat_disable;
+uniform sampler2D sedum_skin : source_color, filter_nearest, repeat_disable;
 uniform float bump : hint_range(0.0, 2.0) = 1.0;
 uniform float cutoff = 0.5;
 // Клетка образца на листе. Тело носит её С ЗАВОРОТОМ: разметка приходит в долях
@@ -45,6 +46,9 @@ uniform float cutoff = 0.5;
 // Заворачивать по вершинам нельзя — их у кочки полсотни, и на переходе через
 // край картинку прогоняло бы задом наперёд через весь треугольник.
 uniform vec2 body_cell = vec2(0.2, 0.111111);
+uniform float bark_u = -1.0;
+uniform float poppy_petal_u = 1.0;
+uniform vec3 poppy_bud_tone = vec3(1.0);
 uniform float wrap : hint_range(0.0, 1.0) = 0.55;
 // Чем зелень отзывается на свет сзади — просвет листа.
 uniform vec3 glow : source_color = vec3(0.20, 0.30, 0.13);
@@ -53,6 +57,8 @@ uniform vec3 shade_tint : source_color = vec3(0.42, 0.52, 0.44);
 // Просвет, тень и мокрость ведёт погода (`Weather.gd`); числа выше — пасмурные,
 // прежние. Мокрая зелень темнее: вода на листе гасит рассеяние.
 uniform float wet = 0.0;
+uniform float thin_sky = 0.09;
+uniform vec3 thin_sky_tint : source_color = vec3(1.0);
 
 // ДОГОН РОСТА. Меш сада собирается редко — несколько раз за жизнь растения, — и
 // собирается на тот размер, какой у растения В МИГ СБОРКИ. Дальше его ведёт
@@ -98,6 +104,10 @@ uniform vec3 wax_lift = vec3(0.035, 0.05, 0.06);
 varying vec3 v_nrm;
 varying vec3 v_state;
 varying float v_wax;
+varying float transmission;
+varying float thin_surface;
+varying float bark_surface;
+varying float poppy_petal;
 
 void vertex() {
 	if (!grow_settle) {
@@ -177,15 +187,31 @@ vec3 vertex_tint(vec3 c) {
 void fragment() {
 	// Отрицательная вторая разметка — знак, что заворачивать нечего: ворсинка
 	// берёт вырезанную фигурку целиком, а не повторяющийся образец, как тело.
+	bool poppy_bud = UV2.x >= 0.0 && UV2.y == -0.25;
 	vec2 uv = UV;
 	if (UV2.x >= 0.0) {
-		uv = UV2 + fract(UV) * body_cell;
+		uv = vec2(UV2.x, max(UV2.y, 0.0)) + fract(UV) * body_cell;
 	}
 	vec4 c = texture(blades, uv);
+	if (poppy_bud) {
+		c = vec4(vertex_tint(poppy_bud_tone), 1.0);
+	}
 	if (c.a < cutoff) {
 		discard;
 	}
+	vec3 surface_data = texture(bumps, uv).rgb;
+	float thin = poppy_bud ? 1.0 : surface_data.b;
+	float pigment = max(c.r, max(c.g, c.b));
+	float clarity = mix(0.55, 1.0, pigment);
+	float bark = 1.0 - step(body_cell.x * 0.5, abs(UV2.x - bark_u));
+	bark *= poppy_bud ? 0.0 : 1.0;
+	if (IN_SHADOW_PASS && (bark > 0.5 || (thin > 0.0 && thin < 0.70))) {
+		discard;
+	}
 	vec3 paint = c.rgb * vertex_tint(COLOR.rgb);
+	if (UV2.x >= 0.0 && UV2.y < -0.5) {
+		paint *= texture(sedum_skin, vec2(0.5, -UV2.y - 1.0)).rgb;
+	}
 	if (v_wax > 0.0) {
 		float wax_luma = dot(paint, vec3(0.299, 0.587, 0.114));
 		float wax_green = clamp((paint.g - max(paint.r, paint.b))
@@ -198,9 +224,15 @@ void fragment() {
 	if (wet > 0.0) {
 		paint *= 1.0 - 0.18 * wet;
 	}
+	poppy_petal = poppy_bud ? 1.0 : step(poppy_petal_u, uv.x);
+	bark_surface = bark;
+	paint /= 1.0 + 0.24 * thin * max(paint.r, max(paint.g, paint.b));
+	paint = mix(paint, vec3(dot(paint, vec3(0.2126, 0.7152, 0.0722))), 0.10 * poppy_petal);
 	ALBEDO = paint;
+	thin_surface = thin;
+	transmission = poppy_bud ? 0.0 : thin * clarity * (1.0 - 0.6 * v_state.z);
 	vec3 n = normalize(v_nrm);       // одна и та же с обеих сторон
-	if (bump > 0.0) {
+	if (bump > 0.0 && UV2.x >= 0.0 && !poppy_bud) {
 		// Рама поперёк поверхности: куда по ней идёт «вправо» и «вниз» по
 		// разметке. `VERTEX` в этом месте — положение точки у глаза, и рама
 		// выходит в тех же осях, в каких лежит нормаль.
@@ -218,13 +250,17 @@ void fragment() {
 			dot(axis_v, axis_v)), 1e-12));
 		// Раму строим по НЕЗАВЁРНУТОЙ разметке: у неё нет разрыва на краю
 		// клетки, а направление и мерка у обеих одни и те же.
-		vec3 relief = texture(bumps, uv).xyz * 2.0 - 1.0;
+		vec2 relief = surface_data.rg * 2.0 - 1.0;
 		// Наклоняем нормаль, а не собираем её заново: у пологого рельефа третья
 		// доля почти единица, и сложение даёт то же самое, но не рушится там,
 		// где производные вырождаются.
 		n = normalize(n + (axis_u * relief.x + axis_v * relief.y) * (even * bump));
 	}
 	NORMAL = n;
+	vec3 sky_up = vec3(INV_VIEW_MATRIX[0].y, INV_VIEW_MATRIX[1].y, INV_VIEW_MATRIX[2].y);
+	float sky_facing = 0.65 + 0.35 * abs(dot(n, sky_up));
+	float sky_weight = thin_surface * sky_facing + bark_surface * (2.0 + 0.5 * dot(n, sky_up));
+	EMISSION = paint * thin_sky_tint * (thin_sky * sky_weight);
 	ROUGHNESS = 1.0;
 }
 
@@ -233,8 +269,16 @@ void light() {
 	// Обёрнутый свет: ноль не там, где луч скользит по поверхности, а заметно
 	// дальше. Оттого нет резкой линии терминатора.
 	float lit = clamp((d + wrap) / (1.0 + wrap), 0.0, 1.0);
-	// Просвет: то, что светит сзади, частью проходит насквозь.
-	float back = clamp(-d, 0.0, 1.0);
-	vec3 tone = mix(ALBEDO * shade_tint, ALBEDO, lit);
-	DIFFUSE_LIGHT += (tone * lit + ALBEDO * glow * back) * LIGHT_COLOR * ATTENUATION;
+	float sheet_light = 0.34 + 0.42 * d * d;
+	lit = mix(lit, sheet_light, thin_surface);
+	float back = max(-dot(VIEW, LIGHT), 0.0);
+	float through = transmission * back * back * (0.25 + 0.75 * abs(d));
+	float tint_weight = mix(lit, 1.0, 0.65 * thin_surface + 0.40 * bark_surface);
+	vec3 tone = mix(ALBEDO * shade_tint, ALBEDO, tint_weight);
+	float peak_light = max(LIGHT_COLOR.r, max(LIGHT_COLOR.g, LIGHT_COLOR.b));
+	float petal_response = 1.0 / (1.0 + 0.42 * poppy_petal * peak_light);
+	vec3 transmitted_color = ALBEDO * glow * vec3(1.16, 1.03, 0.70)
+		+ max(ALBEDO.r, ALBEDO.g) * vec3(0.09, 0.035, 0.0);
+	DIFFUSE_LIGHT += (tone * lit + transmitted_color * through)
+		* LIGHT_COLOR * (ATTENUATION * petal_response);
 }
