@@ -371,7 +371,7 @@ func build_panel(layer: CanvasLayer) -> void:
 	head.add_child(menu)
 	var body := VBoxContainer.new()
 	body.visible = open
-	column.add_child(body)
+	main._portrait_scroll(column, body, 0.12)
 	main.menu_bodies["story"] = body
 	var levels_button: Button = _menu_button()
 	levels_button.name = "LevelsToggle"
@@ -462,6 +462,9 @@ func _build_hud(row: HBoxContainer) -> void:
 	_note_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.55))
 	_goal_hud.add_child(_note_label)
 	for label in _goal_hud.get_children():
+		if main._stack_touch_panels():
+			label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			label.custom_minimum_size.x = main.get_viewport().get_visible_rect().size.x * 0.35
 		label.add_theme_color_override("font_outline_color", Color.BLACK)
 		label.add_theme_constant_override("outline_size", 2 * main.ui_scale)
 
@@ -609,7 +612,11 @@ func _talk_build() -> void:
 	var room: float = right - left - 2.0 * gap
 	var centre: float = screen.x * 0.5
 	var lift: float = 12.0
-	if room >= minf(wide, 22.0 * float(main.UI_FONT * ui)):
+	if main._stack_touch_panels():
+		lift += tools.y + clock.y + 24.0
+		if _panel_row != null:
+			_panel_row.hide()
+	elif room >= minf(wide, 22.0 * float(main.UI_FONT * ui)):
 		wide = minf(wide, room)
 		centre = (left + right) * 0.5
 	else:
@@ -634,7 +641,7 @@ func _talk_build() -> void:
 	column.add_child(who)
 	var text := _label(String(_talk_lines[_talk_page]), main.UI_FONT + 1, 1.0)
 	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var text_width := maxf(0.0, wide - 2.0 * main.GLASS_INSET * ui)
+	var text_width := maxf(0.0, wide - 2.0 * main._glass_inset())
 	text.custom_minimum_size.x = text_width
 	column.add_child(text)
 	text.size.x = text_width
@@ -670,6 +677,8 @@ func _open_panel_size(panel: PanelContainer, key: String) -> Vector2:
 	if title != null:
 		title.show()
 	var open_size := panel.get_combined_minimum_size()
+	if main._stack_touch_panels() and was_open:
+		open_size = open_size.max(panel.size)
 	body.visible = was_open
 	if title != null:
 		title.visible = was_open
@@ -699,6 +708,8 @@ func _talk_drop() -> void:
 		_talk_layer.queue_free()
 	_talk_layer = null
 	_talk_panel = null
+	if _panel_row != null:
+		_panel_row.show()
 
 
 func talk_rect() -> Rect2:

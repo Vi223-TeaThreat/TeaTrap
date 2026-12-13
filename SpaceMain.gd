@@ -2175,9 +2175,15 @@ const TOUCH_GAIN: float = 2.0      # во сколько раз крупнее �
 
 
 var _ui_check_touch: bool = false
+var _ui_check_density: float = 2.0
 
 
 func _screen_ui_scale() -> int:
+	if _stack_touch_panels():
+		var screen := get_viewport().get_visible_rect().size
+		var density := _ui_check_density if _ui_check_touch else _screen_density()
+		return maxi(1, mini(ceili(density * 1.5),
+			mini(floori((screen.x - 24.0) / 210.0), floori(screen.y / 440.0))))
 	if _ui_check_touch:
 		return 4
 	var density: float = DisplayServer.screen_get_scale()
@@ -2202,6 +2208,11 @@ func _screen_ui_scale() -> int:
 # наклона — только там, где есть стекло.
 func _touch_ui() -> bool:
 	return _ui_check_touch or DisplayServer.is_touchscreen_available()
+
+
+func _stack_touch_panels() -> bool:
+	var screen := get_viewport().get_visible_rect().size
+	return _touch_ui() and screen.x < screen.y
 
 
 # МЕНЮ НЕ ЗАНИМАЕТ БОЛЬШЕ СЕДЬМОЙ ЧАСТИ ЭКРАНА.
@@ -2262,6 +2273,16 @@ var _fit_gen: int = 0
 func _fit_menu() -> void:
 	_fit_gen += 1
 	var gen: int = _fit_gen
+	if _stack_touch_panels():
+		_menu_probe = false
+		_setup_hint()
+		_clear_toolbar()
+		_setup_toolbar()
+		if not await _frame_alive() or not await _frame_alive():
+			return
+		if gen == _fit_gen:
+			story.refit()
+		return
 	_menu_probe = true
 	_clear_toolbar()
 	_setup_toolbar()
@@ -2346,15 +2367,53 @@ func _chip_gap() -> int:
 	return 4 * ui_scale if _touch_ui() else 0
 
 
+func _chip_row() -> Container:
+	if not _stack_touch_panels():
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", _chip_gap())
+		return row
+	var flow := HFlowContainer.new()
+	flow.add_theme_constant_override("h_separation", _chip_gap())
+	flow.add_theme_constant_override("v_separation", _chip_gap())
+	flow.custom_minimum_size.x = minf(270.0 * ui_scale,
+		get_viewport().get_visible_rect().size.x - 24.0 - 2.0 * _glass_inset())
+	return flow
+
+
 const GLASS_INSET := 17
+
+
+func _glass_inset() -> int:
+	return (8 if _stack_touch_panels() else GLASS_INSET) * ui_scale
 
 
 func _glass_box() -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
 	box.bg_color = Color.TRANSPARENT
 	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
-		box.set_content_margin(side, GLASS_INSET * ui_scale)
+		box.set_content_margin(side, _glass_inset())
 	return box
+
+
+func _portrait_scroll(parent: VBoxContainer, body: VBoxContainer, height_share: float) -> void:
+	if not _stack_touch_panels():
+		parent.add_child(body)
+		return
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	scroll.scroll_deadzone = 4 * ui_scale
+	parent.add_child(scroll)
+	scroll.add_child(body)
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var fit := func():
+		scroll.visible = body.visible
+		var minimum := body.get_combined_minimum_size()
+		minimum.y = minf(minimum.y, get_viewport().get_visible_rect().size.y * height_share)
+		scroll.custom_minimum_size = minimum
+	body.minimum_size_changed.connect(fit)
+	body.visibility_changed.connect(fit)
+	fit.call_deferred()
 
 
 # Кнопка списка: плоская, без рамки фокуса, с мелким шрифтом и тесными полями.
@@ -2365,6 +2424,8 @@ func _glass_box() -> StyleBoxFlat:
 # ставим — там строки идут подряд, и десяток плашек читался бы рябью.
 func _list_button(size: int = -1, chip: bool = false) -> Button:
 	var b := Button.new()
+	if _stack_touch_panels():
+		b.mouse_filter = Control.MOUSE_FILTER_PASS
 	b.flat = true
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b.focus_mode = Control.FOCUS_NONE
@@ -2564,7 +2625,7 @@ func _setup_toolbar() -> void:
 	var fold_body := VBoxContainer.new()
 	fold_body.add_theme_constant_override("separation", 0)
 	fold_body.visible = _menu_probe or bool(menu_open.get("tools", true))
-	column.add_child(fold_body)
+	_portrait_scroll(column, fold_body, 0.19)
 	menu_bodies["tools"] = fold_body
 	# Дальше всё меню кладётся ВНУТРЬ сворачиваемой части, а не в саму колонку.
 	column = fold_body
@@ -2654,8 +2715,7 @@ func _setup_toolbar() -> void:
 
 	# Режим — над шириной: он решает, что вообще делает мазок, а ширина лишь
 	# уточняет размах. С пальца иначе никак — Shift на стекле не нажмёшь.
-	var mode_row := HBoxContainer.new()
-	mode_row.add_theme_constant_override("separation", _chip_gap())
+	var mode_row := _chip_row()
 	mode_row.visible = not _story_menu() or story.allows("smooth")
 	column.add_child(mode_row)
 	var mode_title := Label.new()
@@ -2740,9 +2800,13 @@ func _setup_toolbar() -> void:
 		blur_buttons.append(lb)
 
 	_setup_time_panel(layer)
+	if _stack_touch_panels():
+		var clock := time_panel
+		clock.resized.connect(func(): dock.offset_bottom = -24.0 - clock.size.y)
+		dock.offset_bottom = -24.0 - clock.size.y
 	story.build_panel(layer)
 	_refresh_toolbar()
-	if not _menu_probe:
+	if not _menu_probe and not _stack_touch_panels():
 		story.refit()
 
 
@@ -2853,8 +2917,7 @@ func _setup_time_panel(layer: CanvasLayer) -> void:
 
 	# ПОГОДА — СВОЕЙ СТРОКОЙ (её решение 15.09.2026: «выбирает игрок»). Выбранная
 	# держится, пока её не сменят; смена идёт сама, за четыре секунды.
-	var weather_row := HBoxContainer.new()
-	weather_row.add_theme_constant_override("separation", _chip_gap())
+	var weather_row := _chip_row()
 	column.add_child(weather_row)
 	var weather_title := Label.new()
 	weather_title.text = "погода "
@@ -2868,8 +2931,7 @@ func _setup_time_panel(layer: CanvasLayer) -> void:
 		weather_buttons.append(wb)
 
 	# КАЧЕСТВО КАРТИНКИ — своей строкой (её решение 06.11.2026, `Quality.gd`).
-	var quality_row := HBoxContainer.new()
-	quality_row.add_theme_constant_override("separation", _chip_gap())
+	var quality_row := _chip_row()
 	column.add_child(quality_row)
 	var quality_title := Label.new()
 	quality_title.text = "качество "
@@ -3154,6 +3216,8 @@ func _setup_hint() -> void:
 	# колеса, ни боковых кнопок на телефоне нет.
 	if _touch_ui():
 		label.text = "Палец ведёт кисть · растения — двойным нажатием\nДва пальца двигают вид · что класть — в панели слева"
+		if _stack_touch_panels():
+			label.text = "Палец ведёт кисть\nДвойное касание сажает\nДва пальца двигают вид"
 		# Кегль тоже от плотности: 11 на условный пиксель читается с вытянутой
 		# руки и на редком, и на плотном экране одинаково.
 		label.add_theme_font_size_override("font_size", 11 * ui_scale)
@@ -7669,14 +7733,25 @@ func _ui_check_press(button: Button) -> void:
 			_ui_check_mouse(MOUSE_BUTTON_LEFT, at, down)
 
 
+func _ui_check_scroll_to(button: Button) -> void:
+	var parent := button.get_parent()
+	while parent != null and not parent is ScrollContainer:
+		parent = parent.get_parent()
+	if parent is ScrollContainer:
+		parent.ensure_control_visible(button)
+		await get_tree().process_frame
+		await get_tree().process_frame
+
+
 func _ui_check(touch: bool) -> void:
 	_ui_check_touch = touch
 	get_viewport().size_changed.disconnect(_on_window_resized)
 	var sizes := [Vector2i(1280, 720), Vector2i(1920, 1080), Vector2i(2560, 1600),
-		Vector2i(720, 1280)] if touch else [Vector2i(1152, 648), Vector2i(1366, 768),
+		Vector2i(720, 1280), Vector2i(1179, 1989)] if touch else [Vector2i(1152, 648), Vector2i(1366, 768),
 		Vector2i(1920, 1080), Vector2i(900, 600), Vector2i(2560, 1440)]
 	print("Проверка ввода: ", "сенсорный экран" if touch else "мышь")
 	for size in sizes:
+		_ui_check_density = 3.0 if size.x == 1179 else 2.0
 		get_window().size = size
 		await get_tree().process_frame
 		var view: Vector2 = get_viewport().get_visible_rect().size
@@ -7689,7 +7764,7 @@ func _ui_check(touch: bool) -> void:
 			menu_open["story"] = mode != "свёрнутый"
 			ui_scale = _screen_ui_scale()
 			await _fit_menu()
-			if mode == "сюжетный":
+			if mode == "сюжетный" and not _stack_touch_panels():
 				story._talk(["Проверочная реплика в две строки длиной, чтобы окно разговора вышло обычного размера."],
 					[["дальше", story._talk_close]])
 			await get_tree().process_frame
@@ -7702,7 +7777,7 @@ func _ui_check(touch: bool) -> void:
 			shifted += int(panel_before != story.panel_rect())
 			shifted += int(build_before != build_label.get_global_rect())
 			_toggle_menu("hint")
-			if mode == "сюжетный":
+			if mode == "сюжетный" and not _stack_touch_panels():
 				var talk_before: Rect2 = story.talk_rect()
 				for key in ["tools", "time", "story"]:
 					_toggle_menu(key)
@@ -7712,7 +7787,8 @@ func _ui_check(touch: bool) -> void:
 			await get_tree().process_frame
 			var build_size: Vector2 = build_label.get_combined_minimum_size()
 			var rects: Dictionary = {
-				"подсказка": Rect2(hint_label.position, hint_label.get_combined_minimum_size()),
+				"подсказка": Rect2(hint_label.position, hint_label.get_combined_minimum_size())
+					if hint_label.visible else Rect2(),
 				"номер сборки": Rect2(Vector2(view.x - 16.0 * ui_scale - build_size.x,
 					build_label.offset_top), build_size),
 				"панель острова": story.panel_rect(),
@@ -7728,6 +7804,7 @@ func _ui_check(touch: bool) -> void:
 				var toggle: Button = story_body.get_node("LevelsToggle")
 				var closed_before := not levels.visible
 				var arrow_after := toggle.text == "Уровни ▸"
+				await _ui_check_scroll_to(toggle)
 				_ui_check_press(toggle)
 				await get_tree().process_frame
 				await get_tree().process_frame
@@ -7741,6 +7818,7 @@ func _ui_check(touch: bool) -> void:
 					var rect: Rect2 = goal_expanded if key == "название и цель" else rects[key]
 					if key != "панель острова" and expanded.intersects(rect):
 						crossed.append("раскрытые уровни и %s" % key)
+				await _ui_check_scroll_to(toggle)
 				_ui_check_press(toggle)
 				print("Уровни: скрыты при старте ", closed_before, "; раскрыто ", count,
 					"; свёрнуты после нажатия ", not levels.visible)
@@ -7760,6 +7838,18 @@ func _ui_check(touch: bool) -> void:
 				if not goal_ok or not arrow_after:
 					push_error("Цель или стрелка меню не прошли проверку")
 				story._talk_close()
+				if _stack_touch_panels():
+					await get_tree().process_frame
+					await get_tree().process_frame
+					story._talk(["Проверочная реплика в две строки длиной, чтобы окно разговора вышло обычного размера."],
+						[["дальше", story._talk_close]])
+					await get_tree().process_frame
+					await get_tree().process_frame
+					var talk: Rect2 = story.talk_rect()
+					if not Rect2(Vector2.ZERO, view).encloses(talk) \
+							or talk.intersects(rects["инструменты"]) or talk.intersects(rects["время"]):
+						push_error("Разговор на узком экране не уместился над панелями")
+					story._talk_close()
 			if mode == "свободный":
 				var first: Button = menu_titles["tools"]
 				var fold: Button = menu_folds["tools"]
@@ -7771,7 +7861,11 @@ func _ui_check(touch: bool) -> void:
 				var signs := first.text.begins_with("[-] ") and branch.text.begins_with("- ")
 				_ui_check_press(first)
 				var group_closed := first.text.begins_with("[+] ")
+				await get_tree().process_frame
+				await get_tree().process_frame
 				_ui_check_press(first)
+				await get_tree().process_frame
+				await get_tree().process_frame
 				_ui_check_press(fold)
 				await get_tree().process_frame
 				await get_tree().process_frame
@@ -7785,9 +7879,12 @@ func _ui_check(touch: bool) -> void:
 				if not tools_ok:
 					push_error("Заголовок и значок панели инструментов не прошли проверку")
 				var start_tool := current_tool
+				await _ui_check_scroll_to(tool_buttons["ground"])
 				_ui_check_press(tool_buttons["ground"])
+				await _ui_check_scroll_to(mode_buttons[2])
 				_ui_check_press(mode_buttons[2])
 				var blur_chosen := current_tool == "smooth" and not tool_buttons.has("smooth")
+				await _ui_check_scroll_to(mode_buttons[1])
 				_ui_check_press(mode_buttons[1])
 				var previous_restored := current_tool == "ground" and erase_mode
 				print("Размывание в строке режимов: ", blur_chosen,
@@ -7795,11 +7892,13 @@ func _ui_check(touch: bool) -> void:
 				if not blur_chosen or not previous_restored:
 					push_error("Размывание не переключилось через строку режимов")
 				var previous_speed := time_scale
+				await _ui_check_scroll_to(tool_buttons["grow"])
 				_ui_check_press(tool_buttons["grow"])
 				var grow_chosen := current_tool == "grow" and time_scale == previous_speed
 				print("«Рост» выбирается без остановки времени: ", grow_chosen)
 				if not grow_chosen:
 					push_error("Кнопка «Рост» не выбралась или изменила скорость времени")
+				await _ui_check_scroll_to(mode_buttons[0])
 				_ui_check_press(mode_buttons[0])
 				_select_tool(start_tool)
 				var menu_expected_right := view.x - 12.0
@@ -7825,12 +7924,18 @@ func _ui_check(touch: bool) -> void:
 						or reopened_size != expanded_size:
 					push_error("Меню не вернулось к размеру своего содержимого")
 			var names: Array = rects.keys()
+			if _stack_touch_panels():
+				for key in ["инструменты", "время"]:
+					if not Rect2(Vector2.ZERO, view).encloses(rects[key]):
+						push_error("За границей экрана: %s" % key)
 			for i in range(names.size()):
 				for j in range(i + 1, names.size()):
 					var a: Rect2 = rects[names[i]]
 					var b: Rect2 = rects[names[j]]
 					if a.has_area() and b.has_area() and a.intersects(b):
 						crossed.append("%s: %s и %s" % [mode, names[i], names[j]])
+		if _stack_touch_panels() and not crossed.is_empty():
+			push_error("Панели перекрылись на узком экране")
 		print("Меню при окне ", int(view.x), "×", int(view.y), ": масштаб — свободный ",
 			scales[0], ", сюжетный ", scales[1], ", со свёрнутым списком ", scales[2],
 			"; сдвигов при открытии и закрытии ", shifted, "; наложений ", crossed.size(),
