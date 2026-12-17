@@ -150,6 +150,32 @@ const LEVELS := [
 			],
 		},
 	},
+	{
+		"id": "coral",
+		"name": "Солнечный склон",
+		"seed": 20261009,
+		"island": 9.1,
+		"land": 13.0,
+		"weather": "clear",
+		"hour": 12.0,
+		"centre": {"x": 0.0, "z": 0.0},
+		"rocks": [
+			{"x": 5.2, "z": -1.4, "up": 1, "links": 1, "brush": 1},
+		],
+		"view": {"yaw": -36.0, "pitch": -32.0, "zoom": 20.0, "lift": 1.8},
+		"tools": ["poppy", "vine", "moss", "grow"],
+		"stock": {"poppy": 1, "vine": 1, "moss": 1},
+		"goal": {"born": "limakh", "count": 1, "stage": 7},
+		"goal_name": "лимах",
+		"goal_text": "вырастить лимах до 7-й ступени",
+		"hint": "Сведи лиамак и мах на открытом месте.",
+		"talk": {},
+		"plan": {
+			"right": [["poppy", 0.0, 0.0, "exact"], ["vine", -0.26, 0.02, "exact"],
+				["moss", 0.8, 0.12]],
+			"wrong": [["poppy", -4.5, 2.0], ["vine", 4.7, 0.4], ["moss", -3.8, 2.0]],
+		},
+	},
 ]
 
 

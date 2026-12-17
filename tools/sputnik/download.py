@@ -19,6 +19,9 @@ MODEL_SIZE = 3_087_467_144
 QWEN3_URL = "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-bnb-4bit/resolve/f12db89cd5156e090618dded9b4367f23f8f3b33"
 QWEN3_SHA256 = "f632ab95da1d8f307237094aca7c7dfa9e416b6d2f87bdd8ecda6dadfedb204d"
 QWEN3_SIZE = 2_653_133_894
+QWEN3_8B_URL = "https://huggingface.co/unsloth/Qwen3-8B-bnb-4bit/resolve/1deaf68f694c40dbce295da300851729d759b21a"
+QWEN3_8B_SIZE = 6_073_558_089
+QWEN3_8B_SHA256 = "2d7930212c1a43efade360fa2d66cc0188ebda793b08fb4f8ec1143299147381"
 WHEEL_SIZE = 3_461_384_651
 BLOCK_SIZE = 16 * 1024 * 1024
 
@@ -99,15 +102,18 @@ def download_model(folder, url=MODEL_URL, size=MODEL_SIZE, digest=MODEL_SHA256, 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("asset", choices=("wheel", "model", "qwen3"))
+    parser.add_argument("asset", choices=("wheel", "model", "qwen3", "qwen3-8b"))
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
     if args.asset == "wheel":
         download(WHEEL_URL, args.folder / WHEEL, WHEEL_SIZE, WHEEL_SHA256)
     elif args.asset == "model":
         download_model(args.folder)
-    else:
+    elif args.asset == "qwen3":
         download_model(args.folder, QWEN3_URL, QWEN3_SIZE, QWEN3_SHA256, ("chat_template.jinja",))
+    else:
+        download_model(args.folder, QWEN3_8B_URL, QWEN3_8B_SIZE, QWEN3_8B_SHA256,
+                       ("chat_template.jinja", "special_tokens_map.json", "added_tokens.json"))
 
 
 if __name__ == "__main__":

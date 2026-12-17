@@ -13,6 +13,7 @@ from tkinter import messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from dialogue import Notebook, correction_context
+from personality import PersonalityDialog
 
 
 LOCAL = Path(__file__).parent / ".local"
@@ -30,7 +31,7 @@ def worker(jobs, results, version):
         print(f"{perf_counter() - started:.1f} c: {stage}", file=sys.stderr, flush=True)
 
     try:
-        model = Sputnik(*model_paths(version), report=report)
+        model = Sputnik(*model_paths(version), report=report, memory_folder=LOCAL)
         report("Модель готова.")
         results.put(("ready", model.learned))
     except Exception as error:
@@ -41,7 +42,11 @@ def worker(jobs, results, version):
         action, data = jobs.get()
         try:
             if action == "answer":
-                results.put(("answer", model.answer(data)))
+                context, count = data
+                replies = model.replies(
+                    context, count, lambda available: results.put(("variants_progress", (available, count))),
+                )
+                results.put(("answer", (replies, count)))
             elif action == "edit":
                 model.answer_tokens(data)
                 results.put(("edit", data))
@@ -74,6 +79,7 @@ class Chat:
         self.notebook = notebook
         self.context = []
         self.draft = ""
+        self.variants = []
         self.previous_draft = ""
         self.directions = []
         self.learned = 0
@@ -84,42 +90,77 @@ class Chat:
         self.failed = False
         self.jobs, self.results = Queue(), Queue()
 
-        window.title("Разговор со Спутником" + (" · Qwen3 4B" if version == "4b" else ""))
-        window.geometry("720x580")
-        window.minsize(590, 400)
+        version_title = {"4b": " · Qwen3 4B", "8b": " · Qwen3 8B"}.get(version, "")
+        window.title("Разговор со Спутником" + version_title)
         frame = ttk.Frame(window, padding=16)
         frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
         self.status = tk.StringVar(value="Открываю локальную модель…")
-        ttk.Label(frame, textvariable=self.status, wraplength=430).pack(anchor="w", pady=(0, 10))
+        ttk.Label(frame, textvariable=self.status, wraplength=430).grid(row=0, sticky="w", pady=(0, 10))
         self.transcript = ScrolledText(frame, wrap="word", state="disabled", font=("Segoe UI", 11))
-        self.transcript.pack(fill="both", expand=True)
+        self.transcript.grid(row=1, sticky="nsew")
+        options = ttk.Frame(frame)
+        options.grid(row=2, sticky="ew", pady=(8, 0))
+        self.three_variants = tk.BooleanVar(value=True)
+        self.variants_toggle = ttk.Checkbutton(options, text="Три варианта", variable=self.three_variants)
+        self.variants_toggle.pack(side="left")
+        self.variant_buttons = [
+            ttk.Button(options, text=f"Выбрать {index + 1}", command=lambda i=index: self.choose_variant(i))
+            for index in range(3)
+        ]
         actions = ttk.Frame(frame)
-        actions.pack(fill="x", pady=8)
+        actions.grid(row=3, sticky="ew", pady=8)
         self.approve_button = ttk.Button(actions, text="Это он", command=self.approve)
         self.correct_button = ttk.Button(actions, text="Поправить ответ", command=self.correct)
         self.edit_button = ttk.Button(actions, text="Вписать реплику", command=self.edit)
         self.retry_button = ttk.Button(actions, text="Повторить обучение", command=self.learn)
         self.new_button = ttk.Button(actions, text="Новый разговор", command=self.new_chat)
-        for button in (self.approve_button, self.correct_button, self.edit_button, self.retry_button):
-            button.pack(side="left", padx=(0, 6))
-        self.new_button.pack(side="right")
+        self.personality_button = ttk.Button(actions, text="Личность", command=self.open_personality)
+        for column, button in enumerate((self.approve_button, self.correct_button, self.edit_button)):
+            button.grid(row=0, column=column, sticky="w", padx=(0, 6))
+        self.retry_button.grid(row=1, column=0, sticky="w", padx=(0, 6), pady=(5, 0))
+        self.personality_button.grid(row=1, column=1, sticky="w", padx=(0, 6), pady=(5, 0))
+        self.new_button.grid(row=1, column=2, sticky="w", pady=(5, 0))
         composer = ttk.Frame(frame)
-        composer.pack(fill="x")
+        composer.grid(row=4, sticky="ew")
         self.entry = ttk.Entry(composer, font=("Segoe UI", 11))
         self.entry.pack(side="left", fill="x", expand=True)
         self.entry.bind("<Return>", self.send)
         self.send_button = ttk.Button(composer, text="Сказать", command=self.send)
         self.send_button.pack(side="left", padx=(8, 0))
+        window.update_idletasks()
+        variants_width = self.variants_toggle.winfo_reqwidth() + sum(
+            button.winfo_reqwidth() + 8 for button in self.variant_buttons
+        )
+        min_width = max(590, max(actions.winfo_reqwidth(), variants_width) + 32)
+        min_height = max(400, frame.winfo_reqheight() - self.transcript.winfo_reqheight() + 120)
+        window.minsize(min_width, min_height)
+        width = max(min_width, min(860, int(window.winfo_screenwidth() * 0.9)))
+        height = max(min_height, min(680, int(window.winfo_screenheight() * 0.85)))
+        window.geometry(f"{width}x{height}")
         self.entry.focus_set()
         self.refresh()
         Thread(target=worker, args=(self.jobs, self.results, version), daemon=True).start()
         window.after(100, self.poll)
 
+    def open_personality(self):
+        try:
+            PersonalityDialog(self.window, self.notebook.folder / "personality.json")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Личность Спутника", str(error), parent=self.window)
+
     def refresh(self):
         available = self.ready and not self.generating
         can_review = available and bool(self.draft)
-        can_send = not self.generating and not self.startup_failed
+        can_send = not self.generating and not self.startup_failed and not self.variants
         self.send_button.state(["!disabled" if can_send else "disabled"])
+        self.variants_toggle.state(["disabled" if self.generating else "!disabled"])
+        for index, button in enumerate(self.variant_buttons):
+            if index < len(self.variants):
+                button.pack(side="left", padx=(8, 0))
+            else:
+                button.pack_forget()
         self.new_button.state(["!disabled" if available else "disabled"])
         self.correct_button.state(["!disabled" if can_review else "disabled"])
         self.edit_button.state(["!disabled" if can_review else "disabled"])
@@ -133,7 +174,7 @@ class Chat:
         self.transcript.configure(state="disabled")
 
     def send(self, _event=None):
-        if self.generating or self.startup_failed:
+        if self.generating or self.startup_failed or self.variants:
             return
         text = self.entry.get().strip()
         if not text:
@@ -156,8 +197,16 @@ class Chat:
         self.generating = True
         if not self.training:
             self.status.set("Спутник думает…")
-        self.jobs.put(("answer", context))
+        count = 3 if self.three_variants.get() else 1
+        self.jobs.put(("answer", (context, count)))
         self.refresh()
+
+    def choose_variant(self, index):
+        self.draft = self.variants[index]
+        self.variants.clear()
+        self.write(f"Спутник (вариант {index + 1}): {self.draft}")
+        self.refresh()
+        self.entry.focus_set()
 
     def correct(self):
         direction = simpledialog.askstring("Поправить ответ", "Что изменить в последней реплике Спутника?",
@@ -179,7 +228,7 @@ class Chat:
     def approve(self):
         try:
             added = self.notebook.approve(self.context.copy(), self.draft)
-        except OSError as error:
+        except (OSError, ValueError) as error:
             messagebox.showerror("Реплика не сохранена", str(error), parent=self.window)
             return
         self.context.append({"role": "assistant", "content": self.draft})
@@ -201,6 +250,7 @@ class Chat:
     def new_chat(self):
         self.context.clear()
         self.draft = ""
+        self.variants.clear()
         self.directions.clear()
         self.transcript.configure(state="normal")
         self.transcript.delete("1.0", "end")
@@ -227,15 +277,26 @@ class Chat:
             elif action == "ready":
                 self.learned = result
                 self.ready = True
-                self.status.set(f"Усвоено реплик: {self.learned}")
+                self.status.set(f"Передано в обучение: {self.learned}")
                 self.learn()
                 if self.generating:
                     self.ask(self.context.copy())
+            elif action == "variants_progress":
+                available, requested = result
+                self.status.set(f"Спутник готовит варианты… {available} из {requested}")
             elif action in ("answer", "answer_error"):
                 self.generating = False
                 if action == "answer":
-                    self.draft = result
-                    self.write(f"Спутник: {result}")
+                    replies, requested = result
+                    if len(replies) == 1:
+                        self.draft = replies[0]
+                        self.write(f"Спутник: {self.draft}")
+                    else:
+                        self.variants = replies
+                        if len(replies) < requested:
+                            self.write("Спутник подготовил меньше трёх разных реплик.")
+                        for index, reply in enumerate(replies, 1):
+                            self.write(f"Вариант {index}: {reply}")
                 else:
                     self.write(f"Не получилось ответить. {result}")
                     if self.previous_draft:
@@ -246,7 +307,7 @@ class Chat:
                         self.entry.insert(0, question)
                 self.previous_draft = ""
                 if not self.training and not self.failed:
-                    self.status.set(f"Усвоено реплик: {self.learned}")
+                    self.status.set(f"Передано в обучение: {self.learned}")
             elif action in ("edit", "edit_error"):
                 self.generating = False
                 if action == "edit":
@@ -257,19 +318,35 @@ class Chat:
             elif action == "learned":
                 self.learned = result
                 self.training = False
-                self.status.set(f"Усвоено реплик: {self.learned}")
+                self.status.set(f"Передано в обучение: {self.learned}")
                 self.learn()
             elif action == "learn_error":
                 self.training = False
                 self.failed = True
-                self.status.set(f"Обучение прервалось. Усвоено реплик: {self.learned}")
+                self.status.set(f"Обучение прервалось. Передано в обучение: {self.learned}")
                 messagebox.showerror("Обучение Спутника", result, parent=self.window)
             self.refresh()
         self.window.after(100, self.poll)
 
 
 def selfcheck(version=None):
+    from dialogue import approved_preferences, conflicts_with_preferences, has_unrequested_script, preference_conflict
     from model import Sputnik, model_paths
+
+    question = {"role": "user", "content": "привет, любишь арбузы?"}
+    bad = "Нет, я люблю арбузы, я просто супер люблю их!"
+    reference = [{"context": [question], "answer": "Я обожаю арбузы настолько, что я сам арбуз."}]
+    assert preference_conflict(question["content"], bad)
+    assert not preference_conflict(question["content"], "Нет, я не люблю арбузы, мне нравятся дыни.")
+    assert approved_preferences(reference) == ["Я обожаю арбузы."]
+    missing = "Нет, я же спутник, у меня нет вкусовых предпочтений."
+    assert conflicts_with_preferences(missing, approved_preferences(reference))
+    assert conflicts_with_preferences("Нет, я же спутник, у меня нет вкусов.", approved_preferences(reference))
+    assert not conflicts_with_preferences(missing, [])
+    assert not conflicts_with_preferences("Я обожаю арбузы, а дыни не люблю.", approved_preferences(reference))
+    assert has_unrequested_script("Конечно, я просто не могу想象арбуз без него!", question["content"])
+    assert not has_unrequested_script("Да, я люблю арбузы! 🍉", question["content"])
+    assert not has_unrequested_script("«想象» означает «воображать».", "Что значит 想象?")
 
     _, base = model_paths(version)
 
@@ -303,7 +380,7 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--selfcheck", action="store_true")
-    parser.add_argument("--model", choices=("1.5b", "4b"))
+    parser.add_argument("--model", choices=("1.5b", "4b", "8b"))
     args = parser.parse_args()
     LOCAL.mkdir(exist_ok=True)
     if args.selfcheck:

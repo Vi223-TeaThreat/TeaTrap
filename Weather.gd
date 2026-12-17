@@ -93,7 +93,7 @@ const WEATHERS := [
 		"sun_color": Color(1.0, 0.95, 0.86), "sun_energy": 1.59, "sun_soft": 1.15,
 		"ambient": 0.49,
 		"fog_color": Color(0.73, 0.78, 0.84), "fog_density": 0.0031, "fog_aerial": 0.40,
-		"fog_sky": 0.0, "fog_low": 0.0, "fog_scatter": 0.05,
+		"fog_sky": 0.0, "fog_scatter": 0.05,
 		"contrast": 1.08, "saturation": 1.06,
 		"shade_tint": Color(0.45, 0.51, 0.56), "glow": Color(0.26, 0.25, 0.20),
 		"rain": 0.0, "cover": 0.0, "wet": 0.0}},
@@ -104,7 +104,7 @@ const WEATHERS := [
 		"sun_color": Color(1.0, 0.94, 0.85), "sun_energy": 1.35, "sun_soft": 1.4,
 		"ambient": 0.49,
 		"fog_color": Color(0.73, 0.79, 0.84), "fog_density": 0.0045, "fog_aerial": 0.38,
-		"fog_sky": 0.0, "fog_low": 0.0, "fog_scatter": 0.03,
+		"fog_sky": 0.0, "fog_scatter": 0.03,
 		"contrast": 1.08, "saturation": 1.0,
 		"shade_tint": Color(0.45, 0.52, 0.54), "glow": Color(0.24, 0.24, 0.20),
 		"rain": 0.0, "cover": 0.45, "wet": 0.0}},
@@ -114,18 +114,18 @@ const WEATHERS := [
 		"sun_color": Color(1.0, 0.97, 0.91), "sun_energy": 1.05, "sun_soft": 1.8,
 		"ambient": 0.50,
 		"fog_color": Color(0.74, 0.78, 0.80), "fog_density": 0.0055, "fog_aerial": 0.36,
-		"fog_sky": 0.0, "fog_low": 0.0, "fog_scatter": 0.0,
+		"fog_sky": 0.0, "fog_scatter": 0.0,
 		"contrast": 1.08, "saturation": 0.98,
 		"shade_tint": Color(0.48, 0.52, 0.54), "glow": Color(0.22, 0.23, 0.20),
 		"rain": 0.0, "cover": 0.0, "wet": 0.0}},
-	# Дымка на всю даль и гуще у земли — в низинах туман стоит, на скалах редеет.
+	# Дымка на всю даль.
 	{"id": "fog", "label": "туман", "look": {
 		"sky_top": Color(0.72, 0.75, 0.76), "sky_horizon": Color(0.83, 0.85, 0.85),
 		"ground_horizon": Color(0.74, 0.76, 0.75), "ground_bottom": Color(0.60, 0.62, 0.61),
 		"sun_color": Color(1.0, 0.98, 0.94), "sun_energy": 0.55, "sun_soft": 3.0,
 		"ambient": 0.62,
 		"fog_color": Color(0.80, 0.82, 0.82), "fog_density": 0.012, "fog_aerial": 0.55,
-		"fog_sky": 1.0, "fog_low": 0.35, "fog_scatter": 0.12,
+		"fog_sky": 1.0, "fog_scatter": 0.12,
 		"contrast": 1.06, "saturation": 0.86,
 		"shade_tint": Color(0.49, 0.54, 0.55), "glow": Color(0.19, 0.21, 0.19),
 		"rain": 0.0, "cover": 0.0, "wet": 0.25}},
@@ -135,7 +135,7 @@ const WEATHERS := [
 		"sun_color": Color(0.92, 0.94, 0.98), "sun_energy": 0.45, "sun_soft": 3.0,
 		"ambient": 0.56,
 		"fog_color": Color(0.52, 0.56, 0.59), "fog_density": 0.006, "fog_aerial": 0.40,
-		"fog_sky": 0.5, "fog_low": 0.0, "fog_scatter": 0.0,
+		"fog_sky": 0.5, "fog_scatter": 0.0,
 		"contrast": 1.10, "saturation": 0.90,
 		"shade_tint": Color(0.43, 0.49, 0.54), "glow": Color(0.16, 0.19, 0.19),
 		"rain": 1.0, "cover": 0.0, "wet": 1.0}},
@@ -148,8 +148,9 @@ const TURN_SECONDS: float = 4.0
 # и ливень читался бы переключателем, а не погодой.
 const SOAK_SECONDS: float = 20.0
 const DRY_SECONDS: float = 60.0
-# Туман гуще ниже этой высоты (`fog_low` — насколько).
-const FOG_LOW_AT: float = 0.5
+const FOG_NEAR: float = 0.5
+const FOG_MAX: float = 0.9
+const FOG_RANGE: float = 1.8
 
 # ТЕНИ ОБЛАКОВ. Плоскость выше всего, что можно построить (остров 2.5 м и запас
 # высоты 20 м), и шире острова с запасом на косое солнце.
@@ -203,7 +204,10 @@ func setup(main_ref: Node3D, env_ref: Environment, sky_ref: ProceduralSkyMateria
 	sky = sky_ref
 	sun = sun_ref
 	rock_mat = rock_ref
-	env.fog_height = FOG_LOW_AT
+	env.fog_mode = Environment.FOG_MODE_DEPTH
+	env.fog_depth_begin = FOG_NEAR
+	env.fog_depth_curve = 0.5
+	env.fog_density = FOG_MAX
 	# Час считается ДО первой погоды: `_apply` уже смотрит на него.
 	hour = fposmod(first_hour, 24.0)
 	_day = _day_at(hour)
@@ -302,9 +306,16 @@ func _day_at(at: float) -> Dictionary:
 func _aim_sun() -> void:
 	if sun == null or _day.is_empty():
 		return
-	sun.rotation_degrees = Vector3(-float(_day["elev"]),
-		NOON_AZIM + (hour - NOON) * ARC_PER_HOUR, 0.0)
+	sun.rotation = _sun_rotation(float(_day["elev"]), hour)
 	_place_clouds()
+
+
+static func _sun_rotation(elevation: float, at_hour: float) -> Vector3:
+	return Vector3(deg_to_rad(-elevation), deg_to_rad(NOON_AZIM + (at_hour - NOON) * ARC_PER_HOUR), 0.0)
+
+
+static func noon_sun_direction() -> Vector3:
+	return Basis.from_euler(_sun_rotation(NOON_ELEV, NOON)).z
 
 
 # Ключ `--hour=6.5`: разовая проба для кадров, как `--weather=`.
@@ -419,10 +430,9 @@ func _apply(look: Dictionary) -> void:
 	sky.ground_bottom_color = _tint(look["ground_bottom"], sky_tint, sky_mul)
 	env.ambient_light_energy = float(look["ambient"]) * float(_day["amb_mul"])
 	env.fog_light_color = _tint(look["fog_color"], _day["fog_tint"], fog_mul)
-	env.fog_density = float(look["fog_density"]) * float(_day["fog_mul"])
+	env.fog_depth_end = FOG_NEAR + FOG_RANGE / (float(look["fog_density"]) * float(_day["fog_mul"]))
 	env.fog_aerial_perspective = look["fog_aerial"]
 	env.fog_sky_affect = look["fog_sky"]
-	env.fog_height_density = look["fog_low"]
 	env.fog_sun_scatter = look["fog_scatter"]
 	env.adjustment_contrast = look["contrast"]
 	env.adjustment_saturation = float(look["saturation"]) * float(_day["sat_mul"])
@@ -624,7 +634,7 @@ func check() -> Array:
 		worst = maxf(worst, _drift_from(w["look"]))
 	# Мерка обязана ловить расхождение — проверяем на заведомо испорченном.
 	set_now("overcast")
-	env.fog_density += 0.001
+	env.fog_depth_end = FOG_NEAR + FOG_RANGE / (float(_look_of("overcast")["fog_density"]) + 0.001)
 	var caught: bool = _drift_from(_look_of("overcast")) >= 0.0009
 	set_now("overcast")
 	lines.append("Погода в полдень: %d наборов ложатся точно — наибольшее расхождение %s (мерка ловит дымку, подменённую на 0.001: %s)"
@@ -764,9 +774,10 @@ func _drift_from(look: Dictionary) -> float:
 		"ground_horizon": sky.ground_horizon_color, "ground_bottom": sky.ground_bottom_color,
 		"sun_color": sun.light_color, "sun_energy": sun.light_energy,
 		"sun_soft": sun.light_angular_distance, "ambient": env.ambient_light_energy,
-		"fog_color": env.fog_light_color, "fog_density": env.fog_density,
+		"fog_color": env.fog_light_color,
+		"fog_density": FOG_RANGE / (env.fog_depth_end - env.fog_depth_begin),
 		"fog_aerial": env.fog_aerial_perspective, "fog_sky": env.fog_sky_affect,
-		"fog_low": env.fog_height_density, "fog_scatter": env.fog_sun_scatter,
+		"fog_scatter": env.fog_sun_scatter,
 		"contrast": env.adjustment_contrast, "saturation": env.adjustment_saturation,
 		"rain": _rain_mat.get_shader_parameter("rain"),
 		"wet": rock_mat.get_shader_parameter("wet"),
@@ -779,6 +790,12 @@ func _drift_from(look: Dictionary) -> float:
 	if blade_mat != null:
 		worst = maxf(worst, absf(float(blade_mat.get_shader_parameter("thin_sky"))
 			- 0.20 * float(look["ambient"])))
+	worst = maxf(worst, absf(env.fog_depth_begin - FOG_NEAR))
+	worst = maxf(worst, absf(env.fog_density - FOG_MAX))
+	worst = maxf(worst, absf(env.fog_height_density))
+	worst = maxf(worst, absf(env.fog_depth_curve - 0.5))
+	if env.fog_mode != Environment.FOG_MODE_DEPTH:
+		worst = maxf(worst, 1.0)
 	for key in got:
 		var a = got[key]
 		var b = look[key]

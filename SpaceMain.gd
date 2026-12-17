@@ -173,17 +173,17 @@ var group_open: Dictionary = {}
 var group_headers: Dictionary = {}
 var group_boxes: Dictionary = {}
 var tool_buttons: Dictionary = {}
-var speed_buttons: Array = []
-var weather_buttons: Array = []
+var speed_roll: RollButton
+var weather_roll: RollButton
 var hour_slider: HSlider              # час суток: ползунок и подпись рядом с ним
 var quality: Node                     # `Quality.gd`: уровень картинки и самовыбор
-var quality_buttons: Array = []
+var quality_roll: RollButton
 var hour_label: Label
-var brush_buttons: Array = []
-var erase_buttons: Array = []
-var grow_buttons: Array = []
-var blur_buttons: Array = []
-var mode_buttons: Array = []
+var brush_roll: RollButton
+var erase_roll: RollButton
+var grow_roll: RollButton
+var blur_roll: RollButton
+var mode_buttons: Array[Button] = []
 var time_scale: float = 1.0
 
 const BRUSHES := [
@@ -1268,7 +1268,7 @@ func _chunk_of_cube(c: Vector3i) -> Vector3i:
 # учитывалось: на каждую ячейку шло восемь округлений и шестнадцать записей в
 # словари — ради одного-двух разных кусков. А ячеек в широком мазке две с
 # половиной тысячи, и куски у них общие: помечалось их девяносто.
-#
+#5
 # Кусок — четыре узла в ряд, значит по каждой оси кубики `n` и `n−1` попадают в
 # разные куски только у каждого четвёртого узла. Считаем куски у двух крайних
 # кубиков и перебираем лишь то, чем они различаются: у пяти ячеек из двенадцати
@@ -2181,8 +2181,8 @@ var _ui_check_density: float = 2.0
 func _screen_ui_scale() -> int:
 	if _stack_touch_panels():
 		var screen := get_viewport().get_visible_rect().size
-		var density := _ui_check_density if _ui_check_touch else _screen_density()
-		return maxi(1, mini(ceili(density * 1.5),
+		var touch_density := _ui_check_density if _ui_check_touch else _screen_density()
+		return maxi(1, mini(ceili(touch_density * 1.5),
 			mini(floori((screen.x - 24.0) / 210.0), floori(screen.y / 440.0))))
 	if _ui_check_touch:
 		return 4
@@ -2349,15 +2349,15 @@ func _clear_toolbar() -> void:
 	branch_boxes.clear()
 	branch_open.clear()
 	tool_buttons.clear()
-	speed_buttons.clear()
-	weather_buttons.clear()
-	quality_buttons.clear()
+	speed_roll = null
+	weather_roll = null
+	quality_roll = null
 	hour_slider = null
 	hour_label = null
-	brush_buttons.clear()
-	erase_buttons.clear()
-	grow_buttons.clear()
-	blur_buttons.clear()
+	brush_roll = null
+	erase_roll = null
+	grow_roll = null
+	blur_roll = null
 	mode_buttons.clear()
 
 
@@ -2660,15 +2660,13 @@ func _setup_toolbar() -> void:
 		var tiers: Array = group["tiers"]
 		var single: bool = tiers.size() == 1
 		for t in tiers:
-			# ПУСТОЙ ЯРУС НЕ ПОКАЗЫВАЕМ (её слово 14.09.2026: «скрой верхний и
-			# средний ярус, так как там пока пусто»). Правило, а не вычеркнутые
-			# номера: заведётся первое дерево или кустарник — ярус появится сам.
-			if not single and PlantsData.of_tier(t).is_empty():
+			var ids := PlantsData.of_tier(t).filter(
+				func(id: String) -> bool:
+					return id != "smooth" and (not _story_menu() or story.allows(id)))
+			if ids.is_empty():
 				continue
-			if _story_menu() and not _story_has_any([t]):
-				continue
-			if not single:
-				# Внутри «Растений» ярусы остаются отдельными подпунктами.
+			var show_branch := not single and ids.size() > 1
+			if show_branch:
 				var sub := _list_button(UI_FONT - 1)
 				sub.pressed.connect(_toggle_branch.bind(t))
 				sub.tooltip_text = String(PlantsData.tier_info(t)["hint"])
@@ -2679,24 +2677,14 @@ func _setup_toolbar() -> void:
 			items.add_theme_constant_override("separation", 0)
 			body.add_child(items)
 			branch_boxes[t] = items
-			# Развёрнуты те ветки, где уже что-то есть — пустые не мозолят глаз.
-			branch_open[t] = single or not PlantsData.of_tier(t).is_empty()
+			branch_open[t] = true
 
-			var ids := PlantsData.of_tier(t)
 			for id in ids:
-				if id == "smooth" or (_story_menu() and not story.allows(id)):
-					continue
-				var button := _list_button(UI_FONT - (1 if single else 2), _story_menu())
+				var button := _list_button(UI_FONT - (2 if show_branch else 1), _story_menu())
 				button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 				button.pressed.connect(_select_tool.bind(id))
 				items.add_child(button)
 				tool_buttons[id] = button
-			if ids.is_empty():
-				var empty := Label.new()
-				empty.text = "пока пусто"
-				empty.modulate = Color(1, 1, 1, 0.35)
-				empty.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
-				items.add_child(empty)
 
 		group_headers[g] = head
 		group_boxes[g] = body
@@ -2723,81 +2711,22 @@ func _setup_toolbar() -> void:
 	mode_title.modulate = Color(1, 1, 1, 0.5)
 	mode_title.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
 	mode_row.add_child(mode_title)
-	for m in MODES:
-		var mb := _list_button(UI_FONT_SMALL, true)
-		mb.visible = not _story_menu() or m["id"] == "smooth"
-		mb.pressed.connect(_set_brush_mode.bind(String(m["id"])))
-		mode_row.add_child(mb)
-		mode_buttons.append(mb)
+	for mode in MODES:
+		var button := _list_button(UI_FONT_SMALL, true)
+		button.visible = not _story_menu() or mode["id"] == "smooth"
+		button.pressed.connect(_set_brush_mode.bind(mode["id"]))
+		mode_row.add_child(button)
+		mode_buttons.append(button)
 
-	# Ширина кисти — внизу, одной строкой: она относится к выбранному, а не
-	# наоборот, и наверху отталкивала список от глаза.
-	var brush_row := HBoxContainer.new()
-	brush_row.add_theme_constant_override("separation", _chip_gap())
-	brush_row.visible = not _story_menu() or _story_has_any([0])
-	column.add_child(brush_row)
-	var brush_title := Label.new()
-	brush_title.text = "кисть "
-	brush_title.modulate = Color(1, 1, 1, 0.5)
-	brush_title.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
-	brush_row.add_child(brush_title)
-	for w in BRUSHES:
-		var bb := _list_button(UI_FONT_SMALL, true)
-		bb.pressed.connect(_set_brush.bind(int(w["width"])))
-		brush_row.add_child(bb)
-		brush_buttons.append(bb)
-
-	# У СНЯТИЯ СВОЯ СТРОКА. Насыпают и снимают по-разному: холм набирают
-	# широкой кистью, а выедают ложбину или подравнивают край — узкой. С одной
-	# шириной на оба дела её приходилось переключать на каждом шаге лепки.
-	var erase_row := HBoxContainer.new()
-	erase_row.add_theme_constant_override("separation", _chip_gap())
-	erase_row.visible = not _story_menu() or _story_has_any([0])
-	column.add_child(erase_row)
-	var erase_title := Label.new()
-	erase_title.text = "снять "
-	erase_title.modulate = Color(1, 1, 1, 0.5)
-	erase_title.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
-	erase_row.add_child(erase_title)
-	for w in BRUSHES:
-		var eb := _list_button(UI_FONT_SMALL, true)
-		eb.pressed.connect(_set_erase_brush.bind(int(w["width"])))
-		erase_row.add_child(eb)
-		erase_buttons.append(eb)
-
-	# И У РОСТА СВОЯ СТРОКА (решение пользователя 2026-08-29). Рост — не лепка:
-	# им ведут по куртине, а не подравнивают край, и ширина ему нужна другая.
-	var grow_row := HBoxContainer.new()
-	grow_row.add_theme_constant_override("separation", _chip_gap())
-	grow_row.visible = not _story_menu() or story.allows("grow")
-	column.add_child(grow_row)
-	var grow_title := Label.new()
-	grow_title.text = "рост "
-	grow_title.modulate = Color(1, 1, 1, 0.5)
-	grow_title.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
-	grow_row.add_child(grow_title)
-	for w in BRUSHES:
-		var gb := _list_button(UI_FONT_SMALL, true)
-		gb.pressed.connect(_set_grow_brush.bind(int(w["width"])))
-		grow_row.add_child(gb)
-		grow_buttons.append(gb)
-
-	# И У РАЗМЫВАНИЯ СВОЯ (решение пользователя 2026-09-01). Заглаживают узкое
-	# место, а лепят широким — общая ширина стоила двух нажатий на каждый переход.
-	var blur_row := HBoxContainer.new()
-	blur_row.add_theme_constant_override("separation", _chip_gap())
-	blur_row.visible = not _story_menu() or story.allows("smooth")
-	column.add_child(blur_row)
-	var blur_title := Label.new()
-	blur_title.text = "размыть "
-	blur_title.modulate = Color(1, 1, 1, 0.5)
-	blur_title.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
-	blur_row.add_child(blur_title)
-	for w in BRUSHES:
-		var lb := _list_button(UI_FONT_SMALL, true)
-		lb.pressed.connect(_set_blur_brush.bind(int(w["width"])))
-		blur_row.add_child(lb)
-		blur_buttons.append(lb)
+	brush_roll = _add_brush_roll(column, "кисть", _set_brush)
+	erase_roll = _add_brush_roll(column, "снять", _set_erase_brush)
+	grow_roll = _add_brush_roll(column, "рост", _set_grow_brush)
+	blur_roll = _add_brush_roll(column, "размыть", _set_blur_brush)
+	brush_roll.visible = not _story_menu() or _story_has_any([0])
+	erase_roll.visible = brush_roll.visible
+	grow_roll.visible = not _story_menu() or story.allows("grow")
+	blur_roll.visible = not _story_menu() or story.allows("smooth")
+	_align_roll_faces([brush_roll, erase_roll, grow_roll, blur_roll])
 
 	_setup_time_panel(layer)
 	if _stack_touch_panels():
@@ -2864,6 +2793,91 @@ func _save_shot() -> String:
 	return "сохранён"
 
 
+class RollButton extends HBoxContainer:
+	var faces: Array
+	var select_face: Callable
+	var index: int
+	var face: Label
+	var previous: Button
+	var next: Button
+
+	func show_face(at: int) -> void:
+		index = at
+		face.text = faces[at]["label"]
+
+	func show_value(field: String, value: Variant) -> void:
+		for i in range(faces.size()):
+			if faces[i][field] == value:
+				show_face(i)
+				return
+
+	func turn(step: int) -> void:
+		select_face.call(posmod(index + step, faces.size()))
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.pressed:
+			if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+				accept_event()
+				turn(-1)
+			elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				accept_event()
+				turn(1)
+
+
+func _add_roll(parent: VBoxContainer, title: String, faces: Array, select_face: Callable) -> RollButton:
+	var roll := RollButton.new()
+	roll.faces = faces
+	roll.select_face = select_face
+	roll.mouse_filter = Control.MOUSE_FILTER_STOP
+	roll.add_theme_constant_override("separation", _chip_gap())
+	parent.add_child(roll)
+
+	var caption := Label.new()
+	caption.text = title + " "
+	caption.modulate = Color(1, 1, 1, 0.5)
+	caption.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
+	caption.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	roll.add_child(caption)
+
+	roll.previous = _list_button(UI_FONT_SMALL, true)
+	roll.previous.text = "<"
+	roll.previous.tooltip_text = "Предыдущий вариант"
+	roll.previous.custom_minimum_size.x = 24 * ui_scale
+	roll.previous.pressed.connect(roll.turn.bind(-1))
+	roll.add_child(roll.previous)
+
+	roll.face = Label.new()
+	roll.face.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	roll.face.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
+	roll.add_child(roll.face)
+	var font := roll.face.get_theme_font("font")
+	var font_size := roll.face.get_theme_font_size("font_size")
+	for option in faces:
+		var width := font.get_string_size(option["label"], HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		roll.face.custom_minimum_size.x = maxf(roll.face.custom_minimum_size.x, ceilf(width) + 8 * ui_scale)
+
+	roll.next = _list_button(UI_FONT_SMALL, true)
+	roll.next.text = ">"
+	roll.next.tooltip_text = "Следующий вариант"
+	roll.next.custom_minimum_size.x = 24 * ui_scale
+	roll.next.pressed.connect(roll.turn.bind(1))
+	roll.add_child(roll.next)
+	return roll
+
+
+func _add_brush_roll(parent: VBoxContainer, title: String, select_width: Callable) -> RollButton:
+	return _add_roll(parent, title, BRUSHES,
+		func(i: int): select_width.call(BRUSHES[i]["width"]))
+
+
+func _align_roll_faces(rolls: Array) -> void:
+	var width := 0.0
+	for roll in rolls:
+		width = maxf(width, roll.face.custom_minimum_size.x)
+	for roll in rolls:
+		roll.face.custom_minimum_size.x = width
+
+
 # Время — своя панель у правого края, на той же высоте, что и список слева.
 func _setup_time_panel(layer: CanvasLayer) -> void:
 	var panel := PanelContainer.new()
@@ -2906,46 +2920,10 @@ func _setup_time_panel(layer: CanvasLayer) -> void:
 	menu_bodies["time"] = fold_body
 	column = fold_body
 
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", _chip_gap())
-	column.add_child(row)
-	for i in range(SPEEDS.size()):
-		var sb := _list_button(-1, true)     # -1 — оставить кегль по умолчанию
-		sb.pressed.connect(_set_time_scale.bind(i))
-		row.add_child(sb)
-		speed_buttons.append(sb)
-
-	# ПОГОДА — СВОЕЙ СТРОКОЙ (её решение 15.09.2026: «выбирает игрок»). Выбранная
-	# держится, пока её не сменят; смена идёт сама, за четыре секунды.
-	var weather_row := _chip_row()
-	column.add_child(weather_row)
-	var weather_title := Label.new()
-	weather_title.text = "погода "
-	weather_title.modulate = Color(1, 1, 1, 0.5)
-	weather_title.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
-	weather_row.add_child(weather_title)
-	for i in range(WeatherScript.WEATHERS.size()):
-		var wb := _list_button(UI_FONT_SMALL, true)
-		wb.pressed.connect(_set_weather.bind(i))
-		weather_row.add_child(wb)
-		weather_buttons.append(wb)
-
-	# КАЧЕСТВО КАРТИНКИ — своей строкой (её решение 06.11.2026, `Quality.gd`).
-	var quality_row := _chip_row()
-	column.add_child(quality_row)
-	var quality_title := Label.new()
-	quality_title.text = "качество "
-	quality_title.modulate = Color(1, 1, 1, 0.5)
-	quality_title.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
-	quality_row.add_child(quality_title)
-	for i in range(QualityScript.LEVELS.size()):
-		var qb := _list_button(UI_FONT_SMALL, true)
-		qb.pressed.connect(_set_quality.bind(i))
-		qb.tooltip_text = ["Как задумано: затенение щелей и гладкие края",
-			"Без затенения щелей, края сглаживаются проще — для слабой видеокарты",
-			"Как среднее, и кадр рисуется мельче и растягивается — для самой слабой"][i]
-		quality_row.add_child(qb)
-		quality_buttons.append(qb)
+	speed_roll = _add_roll(column, "скорость", SPEEDS, _set_time_scale)
+	weather_roll = _add_roll(column, "погода", WeatherScript.WEATHERS, _set_weather)
+	quality_roll = _add_roll(column, "качество", QualityScript.LEVELS, _set_quality)
+	_align_roll_faces([speed_roll, weather_roll, quality_roll])
 
 	# ЧАС СУТОК — ПОЛЗУНКОМ (её решение 15.09.2026: «только ползунок»). Солнце
 	# стоит там, куда его поставили, и само не идёт: свет обязан слушаться руки, а
@@ -3090,43 +3068,35 @@ func _set_brush_mode(mode: String) -> void:
 
 
 func _refresh_toolbar() -> void:
-	for i in range(SPEEDS.size()):
-		var chosen: bool = is_equal_approx(time_scale, SPEEDS[i]["value"])
-		speed_buttons[i].text = "[%s]" % SPEEDS[i]["label"] if chosen else " %s " % SPEEDS[i]["label"]
-		speed_buttons[i].modulate = Color(1, 1, 1, 1.0 if chosen else 0.5)
+	if speed_roll != null:
+		for i in range(SPEEDS.size()):
+			if is_equal_approx(time_scale, SPEEDS[i]["value"]):
+				speed_roll.show_face(i)
+				break
 	if hour_label != null:
 		hour_label.text = _hour_text(weather.hour)
 	# Без сигнала: иначе загрузка сада и пересборка панели дёргали бы сам час.
 	if hour_slider != null and not is_equal_approx(hour_slider.value, weather.hour):
 		hour_slider.set_value_no_signal(weather.hour)
-	for i in range(weather_buttons.size()):
-		var sky_now: bool = String(WeatherScript.WEATHERS[i]["id"]) == weather.weather_id
-		var sky_word: String = String(WeatherScript.WEATHERS[i]["label"])
-		weather_buttons[i].text = "[%s]" % sky_word if sky_now else " %s " % sky_word
-		weather_buttons[i].modulate = Color(1, 1, 1, 1.0 if sky_now else 0.5)
-	for i in range(quality_buttons.size()):
-		var q_now: bool = quality != null and quality.level == i
-		var q_word: String = QualityScript.LEVELS[i]["label"]
-		quality_buttons[i].text = "[%s]" % q_word if q_now else " %s " % q_word
-		quality_buttons[i].modulate = Color(1, 1, 1, 1.0 if q_now else 0.5)
-	for i in range(BRUSHES.size()):
-		var picked: bool = brush == int(BRUSHES[i]["width"])
-		brush_buttons[i].text = "[%s]" % BRUSHES[i]["label"] if picked else " %s " % BRUSHES[i]["label"]
-		brush_buttons[i].modulate = Color(1, 1, 1, 1.0 if picked else 0.5)
-		var taken: bool = erase_brush == int(BRUSHES[i]["width"])
-		erase_buttons[i].text = "[%s]" % BRUSHES[i]["label"] if taken else " %s " % BRUSHES[i]["label"]
-		erase_buttons[i].modulate = Color(1, 1, 1, 1.0 if taken else 0.5)
-		var growing: bool = grow_brush == int(BRUSHES[i]["width"])
-		grow_buttons[i].text = "[%s]" % BRUSHES[i]["label"] if growing else " %s " % BRUSHES[i]["label"]
-		grow_buttons[i].modulate = Color(1, 1, 1, 1.0 if growing else 0.5)
-		var blurring: bool = blur_brush == int(BRUSHES[i]["width"])
-		blur_buttons[i].text = "[%s]" % BRUSHES[i]["label"] if blurring else " %s " % BRUSHES[i]["label"]
-		blur_buttons[i].modulate = Color(1, 1, 1, 1.0 if blurring else 0.5)
+	if weather_roll != null:
+		for i in range(WeatherScript.WEATHERS.size()):
+			if WeatherScript.WEATHERS[i]["id"] == weather.weather_id:
+				weather_roll.show_face(i)
+				break
+	if quality_roll != null:
+		quality_roll.show_face(quality.level)
+		quality_roll.tooltip_text = ["Как задумано: затенение щелей и гладкие края",
+			"Без затенения щелей, края сглаживаются проще — для слабой видеокарты",
+			"Как среднее, и кадр рисуется мельче и растягивается — для самой слабой"][quality.level]
+	brush_roll.show_value("width", brush)
+	erase_roll.show_value("width", erase_brush)
+	grow_roll.show_value("width", grow_brush)
+	blur_roll.show_value("width", blur_brush)
 	var active_mode := "smooth" if current_tool == "smooth" else ("erase" if erase_mode else "place")
-	for i in range(MODES.size()):
-		var now: bool = active_mode == MODES[i]["id"]
-		mode_buttons[i].text = "[%s]" % MODES[i]["label"] if now else " %s " % MODES[i]["label"]
-		mode_buttons[i].modulate = Color(1, 1, 1, 1.0 if now else 0.5)
+	for i in range(mode_buttons.size()):
+		var chosen: bool = active_mode == MODES[i]["id"]
+		mode_buttons[i].text = "[%s]" % MODES[i]["label"] if chosen else " %s " % MODES[i]["label"]
+		mode_buttons[i].modulate = Color(1, 1, 1, 1.0 if chosen else 0.5)
 	for group in PlantsData.GROUPS:
 		var g: int = group["key"]
 		if g in HIDDEN_GROUPS or not group_headers.has(g):
@@ -3425,6 +3395,15 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_RIGHT:
 			orbiting = event.pressed
+		elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and not event.shift_pressed \
+				and not erase_mode and plants != null and not plants._coral_plans.is_empty():
+			var from: Vector3 = camera.project_ray_origin(event.position)
+			var hit: Dictionary = _pick(event.position)
+			var to: Vector3 = hit.get("pos", from + camera.project_ray_normal(event.position) * camera.far)
+			if plants.open_coral_at(from, to):
+				return
+			if not photo_mode and not _plant_tap(event):
+				_hold_start(MOUSE_BUTTON_LEFT, event, false)
 		elif photo_mode and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_XBUTTON1, MOUSE_BUTTON_XBUTTON2]:
 			return
 		elif event.button_index == MOUSE_BUTTON_LEFT and _plant_tap(event):
@@ -6662,7 +6641,7 @@ func _vine_bench(args: PackedStringArray = PackedStringArray()) -> void:
 			plants._tick(0.15)
 		var out: Dictionary = plants.vine_stats(kind)
 		if shrub:
-			var sh: Dictionary = plants.shrub_stats(kind)
+			var sh: Dictionary = plants.shrub_stats(kind, true)
 			bushes_all.append(int(sh["bushes"]))
 			cover_all.append(float(sh["cover"]))
 			heads_all.append(int(sh["heads"]))
@@ -6676,7 +6655,8 @@ func _vine_bench(args: PackedStringArray = PackedStringArray()) -> void:
 				snappedf(float(sh["top"]) * 100.0, 0.1), " см; соцветий ", sh["heads"],
 				" — бутонов ", sh["h_bud"], ", раскрываются ", sh["h_split"], ", цветут ",
 				sh["h_open"], " (цветков ", sh["flowers"], "), в коробочках ", sh["h_pod"],
-				" (коробочек ", sh["pods"], ")")
+				" (коробочек ", sh["pods"], "); площадь ",
+				snappedf(float(sh["area"]), 0.01), " м²")
 		got.append(int(out["links"]))
 		wides.append(float(out["wide"]))
 		reaches.append(float(out["reach90"]))
@@ -7157,10 +7137,14 @@ func _vine_count() -> int:
 	return n
 
 
-func _plant_count(id: String) -> int:
+func _plant_meets_stage(p: Dictionary, stage: int) -> bool:
+	return stage <= 1 or (not plants.is_dead(p) and float(p["m"]) >= float(stage - 1) / plants.STAGES)
+
+
+func _plant_count(id: String, stage: int = 1) -> int:
 	var n := 0
 	for pid in plants.patches:
-		if String(plants.patches[pid]["id"]) == id:
+		if String(plants.patches[pid]["id"]) == id and _plant_meets_stage(plants.patches[pid], stage):
 			n += 1
 	return n
 
@@ -7743,6 +7727,30 @@ func _ui_check_scroll_to(button: Button) -> void:
 		await get_tree().process_frame
 
 
+func _ui_check_roll(roll: RollButton, active: Callable) -> int:
+	var passed := 0
+	var zoom_before := target_zoom
+	var start := roll.index
+	for step in [1, -1]:
+		for offset in range(1, roll.faces.size() + 1):
+			var at := posmod(start + step * offset, roll.faces.size())
+			_ui_check_press(roll.next if step > 0 else roll.previous)
+			passed += int(roll.face.text == roll.faces[at]["label"] and active.call(at))
+	if not _ui_check_touch:
+		var point := roll.next.get_global_rect().get_center()
+		_ui_check_mouse(MOUSE_BUTTON_WHEEL_DOWN, point, true)
+		_ui_check_mouse(MOUSE_BUTTON_WHEEL_DOWN, point, false)
+		var at := posmod(start + 1, roll.faces.size())
+		passed += int(roll.face.text == roll.faces[at]["label"] and active.call(at))
+		point = roll.face.get_global_rect().get_center()
+		_ui_check_mouse(MOUSE_BUTTON_WHEEL_UP, point, true)
+		_ui_check_mouse(MOUSE_BUTTON_WHEEL_UP, point, false)
+		passed += int(roll.face.text == roll.faces[start]["label"] and active.call(start))
+	if target_zoom != zoom_before:
+		push_error("Колесо над переключателем сдвинуло камеру")
+	return passed
+
+
 func _ui_check(touch: bool) -> void:
 	_ui_check_touch = touch
 	get_viewport().size_changed.disconnect(_on_window_resized)
@@ -7857,8 +7865,28 @@ func _ui_check(touch: bool) -> void:
 				var fold_rect := fold.get_global_rect()
 				var aligned := first_rect.position.y == fold_rect.position.y
 				aligned = aligned and first_rect.end.x <= fold_rect.position.x
-				var branch: Button = branch_headers.values()[0]
-				var signs := first.text.begins_with("[-] ") and branch.text.begins_with("- ")
+				var signs := first.text.begins_with("[-] ")
+				var plant_buttons := 0
+				for id in ["vine", "poppy", "moss"]:
+					var tier: int = PlantsData.ITEMS[id]["tier"]
+					if not branch_headers.has(tier) and tool_buttons.has(id):
+						if tool_buttons[id].is_visible_in_tree():
+							plant_buttons += 1
+				print("Растения без заголовков одиночных ярусов: ", plant_buttons, " из 3")
+				if plant_buttons != 3:
+					push_error("Одиночный ярус потерял кнопку растения или сохранил заголовок")
+				var turns := _ui_check_roll(speed_roll,
+					func(i: int) -> bool:
+						return time_scale == SPEEDS[i]["value"] and plants.time_scale == time_scale)
+				turns += _ui_check_roll(weather_roll,
+					func(i: int) -> bool: return weather.weather_id == WeatherScript.WEATHERS[i]["id"])
+				turns += _ui_check_roll(quality_roll,
+					func(i: int) -> bool: return quality.level == i)
+				var faces := SPEEDS.size() + WeatherScript.WEATHERS.size() + QualityScript.LEVELS.size()
+				var expected_turns := 2 * faces + (0 if touch else 6)
+				print("Переключения времени, погоды и качества: ", turns, " из ", expected_turns)
+				if turns != expected_turns:
+					push_error("Переключатели не прошли полный круг в обе стороны")
 				_ui_check_press(first)
 				var group_closed := first.text.begins_with("[+] ")
 				await get_tree().process_frame
@@ -7881,16 +7909,32 @@ func _ui_check(touch: bool) -> void:
 				var start_tool := current_tool
 				await _ui_check_scroll_to(tool_buttons["ground"])
 				_ui_check_press(tool_buttons["ground"])
+				var brush_turns := 0
+				for test in [
+					[brush_roll, func(i: int) -> bool: return brush == BRUSHES[i]["width"]],
+					[erase_roll, func(i: int) -> bool: return erase_brush == BRUSHES[i]["width"]],
+					[grow_roll, func(i: int) -> bool: return grow_brush == BRUSHES[i]["width"]],
+					[blur_roll, func(i: int) -> bool: return blur_brush == BRUSHES[i]["width"]],
+				]:
+					await _ui_check_scroll_to(test[0].next)
+					brush_turns += _ui_check_roll(test[0], test[1])
+				var expected_brush_turns := 8 * BRUSHES.size() + (0 if touch else 8)
+				print("Переключения ширин кистей: ", brush_turns, " из ", expected_brush_turns)
+				if brush_turns != expected_brush_turns:
+					push_error("Ширина кисти не прошла полный круг в обе стороны")
 				await _ui_check_scroll_to(mode_buttons[2])
 				_ui_check_press(mode_buttons[2])
-				var blur_chosen := current_tool == "smooth" and not tool_buttons.has("smooth")
+				var blur_chosen := current_tool == "smooth" and not tool_buttons.has("smooth") and mode_buttons[2].text == "[размыть]"
 				await _ui_check_scroll_to(mode_buttons[1])
 				_ui_check_press(mode_buttons[1])
-				var previous_restored := current_tool == "ground" and erase_mode
-				print("Размывание в строке режимов: ", blur_chosen,
-					"; «снять» вернуло землю: ", previous_restored)
-				if not blur_chosen or not previous_restored:
-					push_error("Размывание не переключилось через строку режимов")
+				var erase_chosen := current_tool == "ground" and erase_mode and mode_buttons[1].text == "[снять]"
+				await _ui_check_scroll_to(mode_buttons[0])
+				_ui_check_press(mode_buttons[0])
+				var place_chosen := current_tool == "ground" and not erase_mode and mode_buttons[0].text == "[класть]"
+				var modes_passed := int(blur_chosen) + int(erase_chosen) + int(place_chosen)
+				print("Прямой выбор режима: ", modes_passed, " из 3")
+				if modes_passed != 3:
+					push_error("Не все режимы выбрались отдельными кнопками")
 				var previous_speed := time_scale
 				await _ui_check_scroll_to(tool_buttons["grow"])
 				_ui_check_press(tool_buttons["grow"])
@@ -7898,8 +7942,6 @@ func _ui_check(touch: bool) -> void:
 				print("«Рост» выбирается без остановки времени: ", grow_chosen)
 				if not grow_chosen:
 					push_error("Кнопка «Рост» не выбралась или изменила скорость времени")
-				await _ui_check_scroll_to(mode_buttons[0])
-				_ui_check_press(mode_buttons[0])
 				_select_tool(start_tool)
 				var menu_expected_right := view.x - 12.0
 				var expanded_rect: Rect2 = story.panel_rect()
@@ -8085,6 +8127,7 @@ func _story_plan_bench(args: PackedStringArray, set_ms: int) -> void:
 	var lv: Dictionary = story.level
 	var born: String = String(lv["goal"]["born"])
 	var need: int = int(lv["goal"].get("count", 1))
+	var stage: int = int(lv["goal"].get("stage", 1))
 	var centre: Vector3 = story.focus
 	var poppy: Dictionary = PlantsData.ITEMS["poppy"]
 	var tries: int = int(_arg_num(args, "--tries", 6.0))
@@ -8127,6 +8170,7 @@ func _story_plan_bench(args: PackedStringArray, set_ms: int) -> void:
 			plants._rng.seed = 20261005 + t
 			var touch0: int = plants.meet_stats().x
 			var shut0: int = plants.meet_shut()
+			plants.met_why.clear()
 			var ok := true
 			for pick in plan:
 				var at: Vector3 = _story_spot(pick, poppy)
@@ -8138,9 +8182,21 @@ func _story_plan_bench(args: PackedStringArray, set_ms: int) -> void:
 			if not ok:
 				continue
 			sown += 1
-			var secs: float = _story_run(born, need)
+			var secs: float = _story_run(born, need, stage)
 			var touches: int = plants.meet_stats().x - touch0
-			if _plant_count(born) >= need:
+			if stage > 1:
+				var pairs: Vector3i = plants.meet_pairs_now("liapoppy", "mosspoppy")
+				var gap := INF
+				for a in plants.patches.values():
+					if a["id"] != "liapoppy":
+						continue
+					for b in plants.patches.values():
+						if b["id"] == "mosspoppy":
+							gap = minf(gap, Vector3(a["pos"]).distance_to(b["pos"]))
+				print("  посев ", t + 1, ": лиамак ", _plant_count("liapoppy"),
+					", мах ", _plant_count("mosspoppy"), ", лимах ", _plant_count(born),
+					", пар ", pairs.x, ", ближайшие родители ", snappedf(gap, 0.01), " м")
+			if _plant_count(born, stage) >= need:
 				won += 1
 				won_at += secs
 				var where: float = -INF
@@ -8180,7 +8236,8 @@ func _story_plan_bench(args: PackedStringArray, set_ms: int) -> void:
 					% [secs, touches, plants.meet_shut() - shut0, gap * 100.0, shut_s])
 		print("Стенд острова: ход «", {"right": "верный", "edge": "верный, мак у края",
 			"wrong": "неверный"}[way], "» ",
-			plan, " — посажено в ", sown, " из ", tries, ", ", born, " родился в ", won,
+			plan, " — посажено в ", sown, " из ", tries, ", ", born,
+			(" достиг ступени %d в " % stage) if stage > 1 else " родился в ", won,
 			(", в среднем на %.0f-й секунде" % (won_at / won)) if won > 0 else "",
 			"; без него ", froze,
 			(" (сад замирал к %.0f-й секунде; касались, но не родилось — %d)"
@@ -8249,6 +8306,9 @@ func _story_edge_spot(pick: Array, plan: Array, poppy: Dictionary) -> Vector3:
 func _story_spot(pick: Array, poppy: Dictionary) -> Vector3:
 	var x: float = float(pick[1])
 	var z: float = float(pick[2])
+	if pick.size() >= 4 and String(pick[3]) == "exact":
+		var ground: Vector3 = _ground_at(x, z)
+		return Vector3(x, ground.y + 0.15, z) if ground != Vector3.ZERO else Vector3.ZERO
 	if pick.size() < 4 or String(pick[3]) != "top":
 		return _ground_at(x, z)
 	var best := Vector3.ZERO
@@ -8296,12 +8356,12 @@ func _story_approach(a: String, b: String) -> Dictionary:
 	return out
 
 
-func _story_run(born: String, need: int) -> float:
+func _story_run(born: String, need: int, stage: int = 1) -> float:
 	var secs := 0.0
 	while secs < STORY_BENCH_SECS:
 		_story_step()
 		secs += plants.TICK
-		if _plant_count(born) >= need or plants.live_count() == 0:
+		if _plant_count(born, stage) >= need or plants.live_count() == 0:
 			break
 	return secs
 
@@ -10262,7 +10322,8 @@ func _print_bench(args: PackedStringArray) -> void:
 		var stems: int = maxi(plants.sedum_stems, 1)
 		print("Мах: кочек ", plants.sedum_tufts, ", стебельков ", plants.sedum_stems,
 			" (", snappedf(float(plants.sedum_stems) / float(tufts), 0.1), " на кочку), веточек ",
-			plants.sedum_twigs, ", коробочек ", plants.sedum_pods, "; высота стебелька в среднем ",
+			plants.sedum_twigs, ", коробочек ", plants.sedum_pods, ", волосков ",
+			plants.sedum_hairs, "; высота стебелька в среднем ",
 			snappedf(plants.sedum_tall_sum / float(stems) * 100.0, 0.1), " см, наибольшая ",
 			snappedf(plants.sedum_tall_top * 100.0, 0.1), " см; краснота в среднем ",
 			snappedf(plants.sedum_red_sum / float(stems) * float(PlantsData.ITEMS[kind].get("red_reach", 0.5)) * 100.0, 0.1),

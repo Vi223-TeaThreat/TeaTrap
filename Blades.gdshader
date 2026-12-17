@@ -38,7 +38,13 @@ uniform sampler2D blades : source_color, filter_nearest, repeat_disable;
 // пиксельного мха рельеф обязан ложиться теми же квадратами, что и зелень, —
 // иначе свет размазывает то, что цвет держит острым.
 uniform sampler2D bumps : filter_nearest, repeat_disable;
-uniform sampler2D sedum_skin : source_color, filter_nearest, repeat_disable;
+uniform sampler2D sedum_skin : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D coral_skin : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D coral_bud_skin : filter_linear_mipmap, repeat_enable;
+instance uniform float coral_module = 0.0;
+instance uniform float coral_opening = 0.0;
+instance uniform float coral_age = 0.0;
+instance uniform vec4 coral_status = vec4(0.0);
 uniform float bump : hint_range(0.0, 2.0) = 1.0;
 uniform float cutoff = 0.5;
 // Клетка образца на листе. Тело носит её С ЗАВОРОТОМ: разметка приходит в долях
@@ -48,6 +54,7 @@ uniform float cutoff = 0.5;
 uniform vec2 body_cell = vec2(0.2, 0.111111);
 uniform float bark_u = -1.0;
 uniform float poppy_petal_u = 1.0;
+uniform float poppy_petal_end_u = 1.0;
 uniform vec3 poppy_bud_tone = vec3(1.0);
 uniform float wrap : hint_range(0.0, 1.0) = 0.55;
 // Чем зелень отзывается на свет сзади — просвет листа.
@@ -108,9 +115,49 @@ varying float transmission;
 varying float thin_surface;
 varying float bark_surface;
 varying float poppy_petal;
+varying float coral_petal_light;
+varying flat int v_poppy_bud;
+varying flat int v_coral_surface;
+varying flat int v_sedum_stem;
+varying flat float v_coral_visible;
+varying flat float v_coral_age;
 
 void vertex() {
-	if (!grow_settle) {
+	v_poppy_bud = UV2.x >= 0.0 && UV2.y == -0.25 ? 1 : 0;
+	v_coral_surface = 0;
+	if (UV2.x >= 0.0) {
+		if (UV2.y == -0.5) {
+			v_coral_surface = 1;
+		} else if (UV2.y == -0.375) {
+			v_coral_surface = 2;
+		}
+	} else if (UV2.x == -1.0 && UV2.y == -2.0) {
+		v_coral_surface = 3;
+	}
+	v_sedum_stem = UV2.x >= 0.0 && UV2.y < -0.5 ? 1 : 0;
+	v_coral_visible = 1.0;
+	v_coral_age = 0.0;
+	if (coral_module > 0.0) {
+		vec3 shape;
+		if (coral_module < 1.5) {
+			shape = vec3(1.0 - smoothstep(0.11, 0.40, coral_opening));
+		} else if (coral_module < 2.5) {
+			float split = smoothstep(0.08, 0.38, coral_opening);
+			float keep = smoothstep(0.08, 0.19, coral_opening) * (1.0 - smoothstep(0.43, 0.67, coral_opening));
+			shape = vec3(mix(0.45, 1.22, split), mix(1.14, 0.72, split), mix(0.45, 1.22, split)) * keep;
+		} else {
+			float bloom = smoothstep(0.12, 1.0, coral_opening);
+			shape = vec3(bloom, sqrt(bloom), bloom);
+			v_coral_age = clamp(coral_age + (1.0 - INSTANCE_CUSTOM.r) * 0.24, 0.0, 1.0);
+		}
+		v_coral_visible = step(0.001, shape.x);
+		VERTEX *= shape;
+		NORMAL = normalize(NORMAL / max(shape, vec3(0.001)));
+	} else if (CUSTOM1.z < 0.0) {
+		float age = max(grow_now - CUSTOM1.x, 0.0) * -CUSTOM1.z;
+		float left = grow_settle ? 0.0 : 1.0 - smoothstep(0.0, 1.0, age);
+		VERTEX = mix(CUSTOM0.xyz, VERTEX, left);
+	} else if (!grow_settle) {
 		float on_world = step(1.5, CUSTOM1.w);
 		float cap = 1.0 + CUSTOM1.w - 2.0 * on_world;
 		float since = max(mix(grow_now, world_now, on_world) - CUSTOM1.x, 0.0);
@@ -120,21 +167,24 @@ void vertex() {
 		VERTEX = CUSTOM0.xyz + (VERTEX - CUSTOM0.xyz) * grown;
 	}
 	v_state = vec3(0.0);
-	v_wax = CUSTOM2.w > 0.0 ? max((CUSTOM2.w - floor(CUSTOM2.w + 0.001)) * 2.0, 0.0) : 0.0;
-	if (CUSTOM2.x != 0.0 || CUSTOM2.y != 0.0) {
-		float age = max(world_now - CUSTOM2.z, 0.0);
+	vec4 state = coral_module > 0.0 ? coral_status : CUSTOM2;
+	v_wax = state.w > 0.0 ? max((state.w - floor(state.w + 0.001)) * 2.0, 0.0) : 0.0;
+	if (state.x != 0.0 || state.y != 0.0) {
+		float age = max(world_now - state.z, 0.0);
 		float ease = grow_settle ? 1.0 : smoothstep(0.0, 1.0, age / state_ease);
-		float lv = mix(clamp(CUSTOM2.x, -3.0, 3.0), clamp(CUSTOM2.y, -3.0, 3.0), ease);
+		float lv = mix(clamp(state.x, -3.0, 3.0), clamp(state.y, -3.0, 3.0), ease);
 		float dying = 0.0;
 		float dry = 0.0;
-		if (CUSTOM2.y < -3.5) {
+		if (state.y < -3.5) {
 			dying = 1.0;
 			dry = grow_settle ? 1.0 : clamp(age / dry_secs, 0.0, 1.0);
-		} else if (CUSTOM2.y < -2.5) {
+		} else if (state.y < -2.5) {
 			dying = clamp(age / dying_secs, 0.0, 1.0);
 		}
 		v_state = vec3(lv, dying, dry);
-		if (CUSTOM2.w > 0.5 && dry > 0.0) {
+		if (coral_module > 0.0) {
+			VERTEX *= 1.0 - dead_shrink * dry;
+		} else if (CUSTOM2.w > 0.5 && dry > 0.0) {
 			vec3 c = CUSTOM0.xyz;
 			vec3 off = (VERTEX - c) * (1.0 - dead_shrink * dry);
 			if (CUSTOM2.w > 1.5) {
@@ -185,9 +235,18 @@ vec3 vertex_tint(vec3 c) {
 }
 
 void fragment() {
+	if (v_coral_visible < 0.5) {
+		discard;
+	}
 	// Отрицательная вторая разметка — знак, что заворачивать нечего: ворсинка
 	// берёт вырезанную фигурку целиком, а не повторяющийся образец, как тело.
-	bool poppy_bud = UV2.x >= 0.0 && UV2.y == -0.25;
+	bool poppy_bud = v_poppy_bud == 1;
+	bool sedum_hair = UV2.x < -2.5;
+	bool sedum_stem = v_sedum_stem == 1;
+	bool coral_body = v_coral_surface == 1;
+	bool coral_bud = v_coral_surface == 2;
+	bool coral_petal = v_coral_surface == 3;
+	coral_petal_light = coral_petal ? 1.0 : 0.0;
 	vec2 uv = UV;
 	if (UV2.x >= 0.0) {
 		uv = vec2(UV2.x, max(UV2.y, 0.0)) + fract(UV) * body_cell;
@@ -195,22 +254,44 @@ void fragment() {
 	vec4 c = texture(blades, uv);
 	if (poppy_bud) {
 		c = vec4(vertex_tint(poppy_bud_tone), 1.0);
+	} else if (sedum_stem) {
+		c = texture(sedum_skin, vec2(UV2.x, (-UV2.y - 1.0) * 2.8));
+	} else if (coral_body) {
+		float skin = texture(coral_skin, UV, 1.25).r;
+		c = vec4(vec3(0.72 + skin * 0.66), 1.0);
+	} else if (coral_bud) {
+		c = vec4(texture(coral_bud_skin, UV).rgb, 1.0);
+	} else if (sedum_hair) {
+		c = vec4(1.0);
 	}
 	if (c.a < cutoff) {
 		discard;
 	}
+	if (coral_petal) {
+		c.rgb = mix(vec3(0.64), c.rgb, 0.66);
+	}
 	vec3 surface_data = texture(bumps, uv).rgb;
+	if (coral_body) {
+		vec2 pixel = vec2(0.012, 0.0);
+		float dx = texture(coral_skin, UV + pixel, 1.8).r - texture(coral_skin, UV - pixel, 1.8).r;
+		float dy = texture(coral_skin, UV + pixel.yx, 1.8).r - texture(coral_skin, UV - pixel.yx, 1.8).r;
+		surface_data = vec3(vec2(0.5) + vec2(dx, dy) * 0.54, 0.0);
+	} else if (coral_bud) {
+		surface_data = vec3(0.5, 0.5, 0.0);
+	}
 	float thin = poppy_bud ? 1.0 : surface_data.b;
+	thin = sedum_stem ? 0.72 : (sedum_hair ? 0.4 : thin);
+	thin = coral_petal ? max(thin, 0.78) : thin;
 	float pigment = max(c.r, max(c.g, c.b));
 	float clarity = mix(0.55, 1.0, pigment);
 	float bark = 1.0 - step(body_cell.x * 0.5, abs(UV2.x - bark_u));
-	bark *= poppy_bud ? 0.0 : 1.0;
+	bark *= poppy_bud || sedum_stem ? 0.0 : 1.0;
 	if (IN_SHADOW_PASS && (bark > 0.5 || (thin > 0.0 && thin < 0.70))) {
 		discard;
 	}
 	vec3 paint = c.rgb * vertex_tint(COLOR.rgb);
-	if (UV2.x >= 0.0 && UV2.y < -0.5) {
-		paint *= texture(sedum_skin, vec2(0.5, -UV2.y - 1.0)).rgb;
+	if (coral_petal && coral_module > 0.0) {
+		paint *= mix(vec3(1.0), vec3(0.68, 0.79, 0.95), v_coral_age);
 	}
 	if (v_wax > 0.0) {
 		float wax_luma = dot(paint, vec3(0.299, 0.587, 0.114));
@@ -224,7 +305,8 @@ void fragment() {
 	if (wet > 0.0) {
 		paint *= 1.0 - 0.18 * wet;
 	}
-	poppy_petal = poppy_bud ? 1.0 : step(poppy_petal_u, uv.x);
+	poppy_petal = poppy_bud ? 1.0 : (sedum_stem || sedum_hair ? 0.0
+		: step(poppy_petal_u, uv.x) * (1.0 - step(poppy_petal_end_u, uv.x)));
 	bark_surface = bark;
 	paint /= 1.0 + 0.24 * thin * max(paint.r, max(paint.g, paint.b));
 	paint = mix(paint, vec3(dot(paint, vec3(0.2126, 0.7152, 0.0722))), 0.10 * poppy_petal);
@@ -232,7 +314,7 @@ void fragment() {
 	thin_surface = thin;
 	transmission = poppy_bud ? 0.0 : thin * clarity * (1.0 - 0.6 * v_state.z);
 	vec3 n = normalize(v_nrm);       // одна и та же с обеих сторон
-	if (bump > 0.0 && UV2.x >= 0.0 && !poppy_bud) {
+	if (bump > 0.0 && UV2.x >= 0.0 && !poppy_bud && !sedum_stem) {
 		// Рама поперёк поверхности: куда по ней идёт «вправо» и «вниз» по
 		// разметке. `VERTEX` в этом месте — положение точки у глаза, и рама
 		// выходит в тех же осях, в каких лежит нормаль.
@@ -279,6 +361,8 @@ void light() {
 	float petal_response = 1.0 / (1.0 + 0.42 * poppy_petal * peak_light);
 	vec3 transmitted_color = ALBEDO * glow * vec3(1.16, 1.03, 0.70)
 		+ max(ALBEDO.r, ALBEDO.g) * vec3(0.09, 0.035, 0.0);
+	transmitted_color = mix(transmitted_color, ALBEDO * vec3(0.23, 0.65, 0.93), coral_petal_light);
+	through *= 1.0 + 0.72 * coral_petal_light;
 	DIFFUSE_LIGHT += (tone * lit + transmitted_color * through)
 		* LIGHT_COLOR * (ATTENUATION * petal_response);
 }

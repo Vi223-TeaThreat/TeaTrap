@@ -33,9 +33,9 @@ uniform vec3 soil_dark : source_color = vec3(0.21, 0.16, 0.15);
 uniform vec3 soil_light : source_color = vec3(0.44, 0.34, 0.26);
 // Зелень намеренно оливковая, а не salad: на снимках трава северная,
 // приглушённая. Ядовитый зелёный сразу выдаёт компьютерную картинку.
-uniform vec3 turf_deep : source_color = vec3(0.20, 0.29, 0.25);
-uniform vec3 turf_lit : source_color = vec3(0.44, 0.48, 0.33);
-uniform vec3 turf_dry : source_color = vec3(0.59, 0.51, 0.35);
+uniform vec3 turf_deep : source_color = vec3(0.17, 0.28, 0.21);
+uniform vec3 turf_lit : source_color = vec3(0.40, 0.47, 0.28);
+uniform vec3 turf_dry : source_color = vec3(0.57, 0.49, 0.30);
 
 uniform float mantle_soil = 0.42;                    // с какого наклона зарастает земля
 uniform float mantle_stone = 1.05;                   // ... и камень (почти никогда)

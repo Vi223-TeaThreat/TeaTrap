@@ -230,7 +230,8 @@ const ITEMS := {
 		"tier": 6,
 		"shape": "vine",
 		"color": Color(0.29, 0.43, 0.35),        # листва
-		"stem_color": Color(0.36, 0.28, 0.24),   # кора
+		"stem_color": Color(0.16, 0.31, 0.29),   # кора
+		"tip_green": Color(0.20, 0.37, 0.34),
 		# УСКОРЕНО ВДВОЕ (решение пользователя 2026-08-21) — и зрелость, и
 		# расползание разом, по той же причине, что у мха: порознь они рушат
 		# равновесие между «взрослеет» и «тянется дальше». У лианы это особенно
@@ -865,7 +866,7 @@ const ITEMS := {
 		"speck_bud_wide": 0.045,
 		"grow_rate": 0.14,
 		"spread_at": 0.15,
-		"spread_rate": 1.20,
+		"spread_rate": 0.88,
 		"state_pace": [0.0, 0.5, 0.75, 1.0, 1.06, 1.12, 1.12],
 		"over_span": 1.08,
 		"shade_love": 0.5,
@@ -900,10 +901,13 @@ const ITEMS := {
 		"apart_near": 0.5,
 		"apart_grow": 1.0,
 		"keep_on": 1.8,
-		"branch": 0.02,
+		"branch": 0.10,
 		"branch_max": 2,
-		"fork_gap": 3,
-		"branch_until": 0.5,
+		"runner_forks": 3,
+		"runner_side_pace": 0.68,
+		"fork_turn": 52.0,
+		"fork_gap": 5,
+		"branch_until": 0.65,
 		"wake_after": 10,
 		"wake_back": 12,
 		"wake_apart": 0.35,
@@ -915,8 +919,9 @@ const ITEMS := {
 		"load_full": 120.0,
 		"wood_load": 6.0,
 		"wood_span": 10.0,
-		"leaf_long": 0.1326,
-		"leaf_wide": 0.95,
+		"leaf_long": 0.13923,
+		"leaf_wide": 0.6333333333,
+		"leaf_whorl": true,
 		"leaf_up": 0.45,
 		"leaf_weight": 0.75,
 		"leaf_off": 0.25,
@@ -928,7 +933,7 @@ const ITEMS := {
 		"stalk_thick": 0.003432,
 		"stalk_thin": 0.00234,
 		"stalk_lap": 0.45,
-		"leaf_young": 1.4,
+		"leaf_young": 1.8,
 		"leaf_old": 0.3,
 		"leaf_shed": 30.0,
 		"leaf_turn": 137.5,
@@ -946,12 +951,12 @@ const ITEMS := {
 		"mix_room": 0.3,
 		"surfaces": ["side", "top"],
 		"thickness": 0.05,
-		"root_gap": 0.85,
+		"root_gap": 1.14,
 		"root_vary": 0.25,
 		"root_flat": 0.70,
-		"root_apart": 0.50,
-		"root_branch": 6.0,
-		"root_first_max": 4,
+		"root_apart": 0.84,
+		"root_branch": 2.0,
+		"root_first_max": 2,
 		"root_room": 1.1,
 		"root_room_max": 2,
 		"root_branch_max": 2,
@@ -971,16 +976,17 @@ const ITEMS := {
 		"bush_side": 0.4,
 		"shoot_turns": [1.6, 2.6],
 		"shoot_segs": 6.0,
-		"shoot_sides": 3,
+		"shoot_sides": 6,
 		"shoot_coil": 0.0468,
-		"shoot_thick": 0.007038,
+		"shoot_thick": 0.014076,
 		"shoot_thin": 0.002581,
 		"shoot_red": 0.58,
-		"bush_leaf_long": 0.1404,
-		"bush_leaf_many": 3.0,
+		"bush_leaf_long": 0.14742,
+		"bush_leaf_many": 4.0,
 		"bush_stalk_long": 0.02808,
 		"bush_specks": 0.3,
 		"head_many": 2.6,
+		"head_extra": 2,
 		"head_lag": 0.45,
 		"head_high": 0.6552,
 		"head_lean": 0.30,
@@ -1085,8 +1091,8 @@ const ITEMS := {
 		# ТЁМНЫЙ КОНЕЦ ПОДНЯТ В ТОТ ЖЕ ДЕНЬ («исключи настолько тёмные цвета из
 		# спектра»): был 0.72/0.05/0.06, и вместе с разбросом светлоты вниз давал
 		# почти чёрное бордо.
-		"flower_color": Color(0.79, 0.26, 0.21),  # алый
-		"flower_warm": Color(0.90, 0.52, 0.31),    # оранжево-красный
+		"flower_color": Color(0.85, 0.28, 0.22),  # алый
+		"flower_warm": Color(0.95, 0.54, 0.32),    # оранжево-красный
 		# ВТОРАЯ ОСЬ РАЗБРОСА — светлота, и она НЕСИММЕТРИЧНА: вверх далеко, вниз
 		# чуть. Цвет у цветка при этом ОДИН.
 		"flower_dim": 0.05,
@@ -1556,6 +1562,24 @@ const ITEMS := {
 		# И СТЕБЕЛЬ ПОД ЗРЕЛОЙ КОРОБОЧКОЙ ОДРЕВЕСНЕВАЕТ, буреет вместе с ней.
 		"pod_stem_color": Color(0.42, 0.35, 0.26),
 	},
+	"limakh": {
+		"kind": "plant",
+		"shape": "coral",
+		"name": "Лимах",
+		"tier": 2,
+		"born_only": true,
+		"color": Color(0.61, 0.23, 0.12),
+		"grow_rate": 0.050 / 1.5,
+		"spread_rate": 0.0,
+		"shade_love": -0.5,
+		"joint_love": 0.0,
+		"surfaces": ["ground", "top"],
+		"flat_at": 0.7,
+		"part_weight": 80.0,
+		"show_steps": 54,
+		"height_from_poppy": 1.4,
+		"wilt_radius": 1.0,
+	},
 	# МАХ — ГИБРИД МХА И МАКА (её слово 16.10.2026: «кочки, состоящие из объёмных
 	# волнистых стволиков, постепенно краснеющих с половины длины стебля к концу.
 	# Цветков нет, есть коробочки со спорами, как у мха, только они чуть более
@@ -1578,7 +1602,7 @@ const ITEMS := {
 		"color": Color(0.44, 0.55, 0.47),
 		"grow_rate": 0.050,
 		"spread_at": 0.222,
-		"spread_rate": 0.33,
+		"spread_rate": 0.289,
 		# «МЕЖДУ НИМИ» (её выбор): растёт везде, где мох, но тень и складки ему
 		# безразличны — на поляне и в ложбине одинаково.
 		"shade_love": 0.0,
@@ -1595,24 +1619,20 @@ const ITEMS := {
 		"step_far": 0.40,
 		"mix_room": 0.45,
 		"sedum": true,
-		"body_rise_k": 0.5,
 		"spread_choices": 4,
 		# Низ стебелька СИЗО-ЗЕЛЁНЫЙ, КАК У МАКА (её выбор), кончик — КОРАЛЛОВЫЙ,
 		# розово-красный (её выбор: «как солерос осенью»).
 		"stem_color": Color(0.44, 0.55, 0.47),
+		"foot_color": Color(0.48, 0.24, 0.17),
 		"tip_color": Color(0.76, 0.45, 0.40),
 		"tip_warm": Color(0.88, 0.54, 0.29),
 		"tip_cool": Color(0.77, 0.35, 0.39),
-		# ВЫСОТА КОВРА — ОКОЛО ТРЕТИ МАКА (её выбор): мак с цветами 66 см.
-		"carpet_high": 0.22,
+		"carpet_high": 0.308,
 		"stem_thick": 0.0095,     # радиус стебелька, м — «толстоватые, как у очитка»
 		"stem_many": 9,           # стебельков на взрослую кочку среднего размера
 		"stem_lean": 46.0,        # насколько завален наружу край кочки, градусы
-		# 6–7 ИЗГИБОВ НЕБОЛЬШОГО РАЗМАХА (её слово) и бусинки — намёк на листочки
-		# очитка (её выбор): бусина на каждом изгибе.
-		"stem_bends": [6, 7],
-		"bend_amp": 0.8,          # размах изгиба, в радиусах стебелька
-		"bead_swell": 0.38,       # насколько бусина толще перехвата
+		"bend_amp": 2.4,
+		"foot_wide": 3.35,
 		# КРАСНЕЕТ С ВОЗРАСТОМ (её выбор): молодой целиком сизо-зелёный, к зрелости
 		# краснота доходит от кончика до половины.
 		"red_reach": 0.5,
@@ -1632,15 +1652,15 @@ const ITEMS := {
 		"spore_many": 2.24,
 		"spore_drift_edges": [-0.13, 0.09],
 		"spore_drift_floor": 0.16,
-		"spore_high": 0.055,
+		"spore_high": 0.077,
 		"spore_thin": 0.0024,
 		"spore_lean": 0.30,
 		"capsule_wide": 0.0165,   # радиус шара: мховая коробочка 1.1 см
 		"capsule_squash": 0.78,
 		"spore_color": Color(0.52, 0.40, 0.33),
 		# Молодая коробочка ещё зелёная и к зрелости сизеет, как у мака.
-		"capsule_young": Color(0.50, 0.58, 0.46),
-		"capsule_color": Color(0.43, 0.54, 0.61),
+		"capsule_young": Color(0.46, 0.55, 0.47),
+		"capsule_color": Color(0.38, 0.49, 0.62),
 		"capsule_crown": Color(0.36, 0.30, 0.27),
 	},
 	"rock": {
@@ -1755,12 +1775,22 @@ const MEETS := [
 		"born": "mosspoppy",
 		"touch": 0.12,
 		"ripe": 0.2,
-		"rate": 0.85,
+		"rate": 0.90,
 		"apart": 3.0,
 		"born_at": 0.33,
 		# ТОЛЬКО НА ОТКРЫТОМ (её выбор 16.10.2026): мох и мак, сошедшиеся в тени или
 		# складке, маха не дают. Мерка — та же тень, что правит ростом (`_shade`).
 		"open": 0.25,
+	},
+	{
+		"who": ["liapoppy", "mosspoppy"],
+		"born": "limakh",
+		"touch": 0.44,
+		"ripe": 0.2,
+		"rate": 1.0,
+		"apart": 2.2,
+		"open": 0.25,
+		"try_other_mates": true,
 	},
 ]
 

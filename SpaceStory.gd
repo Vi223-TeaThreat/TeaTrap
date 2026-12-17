@@ -240,7 +240,7 @@ func _process(delta: float) -> void:
 
 
 func _goal_count() -> int:
-	return main._plant_count(String(level["goal"]["born"]))
+	return main._plant_count(String(level["goal"]["born"]), int(level["goal"].get("stage", 1)))
 
 
 func _goal_met() -> bool:
@@ -259,6 +259,11 @@ func _win() -> void:
 	_passed[String(level["id"])] = true
 	if not testing:
 		_save_progress()
+	if level["goal"].has("stage"):
+		for p in main.plants.patches.values():
+			if p["id"] == level["goal"]["born"] and main._plant_meets_stage(p, int(level["goal"]["stage"])):
+				main.mark_find(p["pos"])
+				break
 	refresh()
 	_talk(Array(_dialogues.lines(level, "win")), [["остаться", _talk_close],
 		["на свободный остров", leave]])
@@ -579,8 +584,27 @@ func refresh() -> void:
 	if not active():
 		return
 	if _note_label != null:
-		_note_label.text = _note
-		_note_label.visible = _note != ""
+		var line: String = _note
+		if line.is_empty() and level.has("hint"):
+			line = String(level["hint"])
+			if state == WON:
+				line = "Остров пройден."
+			elif state == LOST:
+				if main._plant_count("liapoppy") == 0:
+					line = "Сад дорос. Лиамак не появился."
+				elif main._plant_count("mosspoppy") == 0:
+					line = "Сад дорос. Мах не появился."
+				else:
+					line = "Сад дорос. Сведи гибриды ближе на открытом месте."
+			elif state == PLAY:
+				var stage: int = 0
+				for p in main.plants.patches.values():
+					if p["id"] == level["goal"]["born"] and not main.plants.is_dead(p):
+						stage = maxi(stage, 1 + int(float(p["m"]) * main.plants.STAGES))
+				if stage > 0:
+					line = "Лимах растёт. Сейчас ступень %d." % stage
+		_note_label.text = line
+		_note_label.visible = not line.is_empty()
 
 
 func _talk(lines: Array, end: Array) -> void:
