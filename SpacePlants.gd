@@ -723,13 +723,10 @@ func setup(main_ref: Node3D) -> void:
 	_blade_mat.set_shader_parameter("blades", _palette_sheet(sheet))
 	_blade_mat.set_shader_parameter("bumps", _make_bumps(sheet))
 	_blade_mat.set_shader_parameter("sedum_skin", _make_sedum_skin())
-	var coral_skin: Texture2D = load("res://art/limakh_body.png")
-	var skin: Image = coral_skin.get_image()
-	skin.resize(384, 384, Image.INTERPOLATE_LANCZOS)
-	skin.generate_mipmaps()
-	_blade_mat.set_shader_parameter("coral_skin", ImageTexture.create_from_image(skin))
+	_blade_mat.set_shader_parameter("coral_skin", _make_coral_skin())
 	_blade_mat.set_shader_parameter("coral_bud_skin", _make_coral_bud_skin())
 	_coral_flower_meshes.clear()
+	_coral_flower_bounds.clear()
 	_blade_mat.set_shader_parameter("state_ease", STATE_EASE)
 	_blade_mat.set_shader_parameter("dying_secs", DYING_SECS)
 	_blade_mat.set_shader_parameter("dry_secs", DRY_SECS)
@@ -10559,6 +10556,8 @@ func _rebuild_part(cell: int, part: int, parts: int) -> int:
 	tufts.set_custom_format(2, SurfaceTool.CUSTOM_RGBA_FLOAT)
 	_morph_none(tufts)
 	var any_tuft := false
+	var coral_mesh: SurfaceTool = null
+	var has_coral := false
 	var mine: int = 0
 	for pid in here:
 		# ЧАСТЬ РЕШАЕТ ОСТАТОК ОТ ДЕЛЕНИЯ НОМЕРА растения: номер постоянен, значит
@@ -10581,12 +10580,22 @@ func _rebuild_part(cell: int, part: int, parts: int) -> int:
 			PlantsData.ITEMS[String(patches[pid]["id"])])
 		tufts.set_custom(2, _mod_k2)
 		_emit_pid = int(pid)
-		if _emit_tuft(tufts, patches[pid], j, slices, int(pid)):
+		if _is_coral(PlantsData.ITEMS[patches[pid]["id"]]):
+			if coral_mesh == null:
+				coral_mesh = SurfaceTool.new()
+				coral_mesh.begin(Mesh.PRIMITIVE_TRIANGLES)
+				for channel in range(3):
+					coral_mesh.set_custom_format(channel, SurfaceTool.CUSTOM_RGBA_FLOAT)
+				_morph_none(coral_mesh)
+			coral_mesh.set_custom(2, _mod_k2)
+			if _emit_tuft(coral_mesh, patches[pid], j, slices, int(pid)):
+				has_coral = true
+		elif _emit_tuft(tufts, patches[pid], j, slices, int(pid)):
 			any_tuft = true
 	_emit_pid = -1
 	if joint_probe and any_tuft:
 		_shown[key] = _shown_rec
-	if not any_tuft:
+	if not any_tuft and not has_coral:
 		_mod_clear()
 		if cell_nodes.has(key):
 			cell_nodes[key].queue_free()
@@ -10625,7 +10634,7 @@ func _rebuild_part(cell: int, part: int, parts: int) -> int:
 	tufts.set_material(_blade_mat)
 	# ОТПЕЧАТОК СОБРАННОГО — только для стенда `--printbench`: доказать, что
 	# ускоренная сборка кладёт в меш ровно то же самое, что и прежняя.
-	if print_meshes:
+	if print_meshes and any_tuft:
 		var arrays: Array = tufts.commit_to_arrays()
 		mesh_print = hash([mesh_print, key])
 		for slot in [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_TEX_UV,
@@ -10654,8 +10663,19 @@ func _rebuild_part(cell: int, part: int, parts: int) -> int:
 			shape_verts += _mod_v.size()
 			for i in range(_mod_v.size()):
 				shape_print += hash([_mod_v[i], _mod_n[i], SOLID_SAMPLE_UV])
-	tufts.commit(mesh)
+	if any_tuft:
+		tufts.commit(mesh)
 	_mod_commit(mesh)
+	if has_coral:
+		coral_mesh.set_material(_coral_material())
+		coral_mesh.commit(mesh)
+		if print_meshes:
+			var body_arrays := mesh.surface_get_arrays(mesh.get_surface_count() - 1)
+			var body_points: PackedVector3Array = body_arrays[Mesh.ARRAY_VERTEX]
+			mesh_print = hash([mesh_print, key, body_points])
+			shape_verts += body_points.size()
+			for point in body_points:
+				shape_print += hash(point)
 	return mine
 
 
@@ -12044,19 +12064,32 @@ const TWIG_SIDES: int = 4
 func _emit_tube(st: SurfaceTool, path: PackedVector3Array, r_a: float,
 		r_b: float, axis: Vector3, tint: Color, stage: int,
 		grain: float = 0.0, bark_height: Vector2 = Vector2.ZERO,
-		end_direction: Vector3 = Vector3.ZERO, neck: float = 1.0, round_tip: bool = false) -> void:
+		end_direction: Vector3 = Vector3.ZERO, neck: float = 1.0, round_tip: bool = false,
+		cap_length: float = 0.75, parent_axis: Vector3 = Vector3.ZERO, parent_radius: float = 0.0,
+		at_fork: bool = false) -> void:
 	var n: int = path.size()
 	if n < 2 or r_a <= 0.0:
 		return
+	if grain != 0.0 and r_a >= 0.025 and n >= 4:
+		var dense := PackedVector3Array([path[0]])
+		var steps := 5 if r_a >= 0.12 else 3
+		for i in range(1, n):
+			for j in range(1, steps + 1):
+				dense.append(path[i] if j == steps else path[i-1].lerp(path[i], float(j) / steps))
+		path = dense
+		n = path.size()
 	var last: int = n - 1
 	if round_tip:
 		var along: Vector3 = (path[last] - path[last - 1]).normalized()
 		var tip: Vector3 = path[last]
 		path = path.duplicate()
 		for i in range(1, 4):
-			path.append(tip + along * (r_b * 0.75 * sin(float(i) * PI / 6.0)))
+			path.append(tip + along * (r_b * cap_length * sin(float(i) * PI / 6.0)))
 		n = path.size()
-	st.set_uv2(Vector2(float(BARK_COL) / float(COLS), -0.5 if grain != 0.0 else float(stage) / float(STAGES)))
+	if grain != 0.0:
+		st.set_uv2(Vector2(float(maxi(_emit_pid, 0)), -0.5))
+	else:
+		st.set_uv2(Vector2(float(BARK_COL) / float(COLS), float(stage) / float(STAGES)))
 	st.set_color(tint.srgb_to_linear())
 	# Ось каждого стыка — биссектриса; у концов брать нечего, там своё звено.
 	var ways: Array = []
@@ -12086,8 +12119,11 @@ func _emit_tube(st: SurfaceTool, path: PackedVector3Array, r_a: float,
 	var colors := PackedColorArray()
 	var uvs := PackedVector2Array()
 	var along_path := 0.0
-	var around: int = maxi(1, roundi(TAU * r_a / 0.28))
-	var sides: int = TWIG_SIDES if grain == 0.0 else 24
+	var tube_length := maxf(0.001, path[0].distance_to(path[last]))
+	var taper_slope := (r_a - r_b) / tube_length
+	var skin_repeat: float = clampf(r_a * 8.0, 0.14, 0.52)
+	var around: int = maxi(1, roundi(TAU * r_a / skin_repeat))
+	var sides: int = TWIG_SIDES if grain == 0.0 else (9 if r_a < 0.04 else (32 if r_a < 0.12 else 48))
 	for k in range(n):
 		if grain != 0.0 and k > 0:
 			along_path += path[k].distance_to(path[k - 1])
@@ -12102,30 +12138,115 @@ func _emit_tube(st: SurfaceTool, path: PackedVector3Array, r_a: float,
 		var turn: Vector3 = way.cross(side).normalized()
 		var cap: float = maxf(0.0, float(k - last) * PI / 6.0)
 		var r: float = lerpf(r_a, r_b, float(mini(k, last)) / float(last)) * cos(cap)
-		if neck < 1.0:
+		if neck != 1.0:
 			var from_base: float = path[k].distance_to(path[0])
-			r *= lerpf(neck, 1.0, smoothstep(0.0, r_a * 1.7, from_base))
-		if bark_height.y > 0.0:
-			var high: float = smoothstep(bark_height.x, bark_height.x + bark_height.y, path[k].y)
-			colors.append(tint.lerp(Color("d47745"), high).srgb_to_linear())
+			r *= lerpf(neck, 1.0, smoothstep(0.0, r_a * 2.85, from_base))
+		if parent_radius > 0.0:
+			var buried_radius := parent_radius * (0.46 if at_fork else 0.60)
+			var limit := buried_radius + along_path * 0.62
+			var blend_width := r_a * 0.22
+			var overlap := maxf(blend_width - absf(r - limit), 0.0)
+			r = minf(r, limit) - overlap * overlap / (4.0 * blend_width)
+		if grain != 0.0:
+			var progress := float(mini(k, last)) / last
+			if parent_radius > 0.0:
+				var buried := minf(0.55, parent_radius / tube_length)
+				progress = smoothstep(buried * 0.51, 1.0, progress)
+			var high: float = lerpf(bark_height.x, bark_height.y, progress)
+			var tone := tint.lerp(Color("c2d2ce"), smoothstep(0.06, 0.48, high))
+			tone = tone.lerp(Color("dc3527"), smoothstep(0.50, 0.79, high))
+			tone = tone.lerp(Color("de3725"), smoothstep(0.79, 1.0, high))
+			tone.a = high
+			colors.append(tone.srgb_to_linear())
 		for i in range(sides + 1):
 			var ang: float = TAU * float(i) / float(sides)
 			var dir: Vector3 = side * cos(ang) + turn * sin(ang)
-			var rib: float = 1.0
-			var tilt: float = 0.0
 			if grain != 0.0:
-				var phase: float = ang * 9.0 + grain + sin(along_path * 8.0 + grain) * 0.62
-				var fold: float = ang * 4.0 - grain + along_path * 7.0
-				var depth: float = 0.035 + 0.075 * pow(0.5 + 0.5 * sin(fold + along_path * 11.0), 2.0)
-				rib += depth * sin(phase) + 0.066 * sin(fold) + 0.035 * sin(ang * 3.0 + along_path * 27.0)
-				tilt = -4.8 * depth * cos(phase) - 0.19 * cos(fold)
 				uvs.append(Vector2(float(i * around) / float(sides) + grain,
-					along_path / 0.28 + grain))
-			var normal: Vector3 = dir + (-side * sin(ang) + turn * cos(ang)) * tilt
+					along_path / skin_repeat + grain))
+			var normal: Vector3 = dir
+			var vertex := path[k] + dir * r
+			if grain != 0.0 and k <= last:
+				var slope := taper_slope
+				if neck > 1.0:
+					var t := clampf(along_path / (r_a * 2.85), 0.0, 1.0)
+					slope += (neck - 1.0) * t * (1.0 - t) * 2.1
+				normal = (dir + way * slope).normalized()
+				if parent_radius > 0.0 and along_path < parent_radius + r_a * 2.0:
+					var offset := vertex - path[0]
+					var along := maxf(0.0, offset.dot(parent_axis)) if at_fork else 0.0
+					var lateral := offset.slide(parent_axis)
+					var shell := lateral + parent_axis * (along / cap_length)
+					var gap := shell.length() - parent_radius
+					var outward := (lateral + parent_axis * (along / (cap_length * cap_length))).normalized()
+					var width := minf(parent_radius * 0.62, r_a * 0.92)
+					if absf(gap) < width and k > 0:
+						var flare := 1.0 - absf(gap) / width
+						vertex += outward * (0.22 * width * flare * flare)
+					normal = outward.lerp(normal, smoothstep(-0.08 * width, 1.40 * width, gap)).normalized()
 			norms.append((normal * cos(cap) + way * sin(cap)).normalized()
 				if grain != 0.0 or cap > 0.0 else dir)
-			rings.append(path[k] + dir * (r * rib))
-	_emit_band_grid(st, rings, norms, n, sides + 1, colors, uvs)
+			rings.append(vertex)
+	if grain != 0.0 and not _joint_probe.is_empty():
+		_probe_coral_rim(path, rings, sides, last, parent_radius)
+	else:
+		_emit_band_grid(st, rings, norms, n, sides + 1, colors, uvs)
+
+
+var _joint_probe := {}
+
+
+func coral_joint_check(sample: Dictionary, arms: Array) -> Vector2i:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_joint_probe = {"checked": 0, "outside": 0}
+	_coral_plans[-1] = {"pos": sample["pos"], "salt": sample["salt"], "arms": arms}
+	_emit_coral(st, sample, PlantsData.ITEMS[sample["id"]], 0, 1, -1)
+	_coral_plans.erase(-1)
+	var report := Vector2i(_joint_probe["checked"], _joint_probe["outside"])
+	_joint_probe.clear()
+	return report
+
+
+func _probe_coral_rim(path: PackedVector3Array, rings: PackedVector3Array, sides: int,
+		last: int, parent_radius: float) -> void:
+	var centre := path[0]
+	if parent_radius > 0.0:
+		_joint_probe["checked"] += 1
+		if not _joint_probe.has(centre):
+			push_error("Не найдена опора в точке ", centre)
+			_joint_probe["outside"] += 1
+		elif _rim_crosses(centre, rings, sides, _joint_probe[centre], parent_radius):
+			_joint_probe["outside"] += 1
+	for k in range(1, last + 1):
+		_joint_probe[path[k]] = [rings, sides + 1]
+
+
+func _rim_crosses(centre: Vector3, rings: PackedVector3Array, sides: int,
+		parent_data: Array, radius: float) -> bool:
+	var skin: PackedVector3Array = parent_data[0]
+	var stride: int = parent_data[1]
+	var reach := centre.distance_to(rings[0]) * 1.01
+	var box := AABB(centre, Vector3.ZERO).grow(reach)
+	for a in range(skin.size() - stride):
+		if (a + 1) % stride == 0:
+			continue
+		var b := a + 1
+		var c := b + stride
+		var d := a + stride
+		var bounds := AABB(skin[a], Vector3.ZERO).expand(skin[b]).expand(skin[c]).expand(skin[d])
+		if not bounds.intersects(box):
+			continue
+		var va := (skin[a] - centre) / radius
+		var vb := (skin[b] - centre) / radius
+		var vc := (skin[c] - centre) / radius
+		var vd := (skin[d] - centre) / radius
+		for i in range(sides):
+			var point := (rings[i] - centre) / radius
+			if Geometry3D.segment_intersects_triangle(Vector3.ZERO, point, va, vb, vc) != null \
+					or Geometry3D.segment_intersects_triangle(Vector3.ZERO, point, va, vc, vd) != null:
+				return true
+	return false
 
 
 func _emit_twig(st: SurfaceTool, a: Vector3, b: Vector3, r_a: float, r_b: float,
@@ -13848,12 +13969,6 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 		var paint: Color = f["tint"] if f.has("tint") else hue
 		var shade: float = f["shade"]
 		var paint_linear: Color = (paint * shade).srgb_to_linear()
-		var base_spot: float = float(f.get("base_spot", 0.0))
-		var coral_petal: bool = bool(f.get("coral_petal", false))
-		var base_paint: Color = (paint.lerp(Color("d7f4ff"), 0.52) * shade).srgb_to_linear()
-		var edge_paint: Color = (paint.lerp(Color("2489d9"), 0.53) * shade).srgb_to_linear()
-		var stain: Color = (Color("233f87") * shade).srgb_to_linear()
-		st.set_uv2(Vector2(-1.0, -2.0 if coral_petal else -1.0))
 		st.set_color(paint_linear)
 		# ПОМЕХИ И СВОЙ СТЕБЕЛЬ — приходят с цветком. Их нет у лианы вовсе, и
 		# тогда ничего из этого не считается: `room` остаётся нулём.
@@ -14072,8 +14187,6 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 					* float(kinds)) % kinds)
 				var u0: float = (float(col * TILE) + 0.5) / wide_px
 				var u1: float = (float((col + 1) * TILE) - 0.5) / wide_px
-				var spot_end: float = lerpf(0.36, 0.48, _mix01(salt + row * 109 + k * 53)) \
-					if base_spot > 0.0 else 0.0
 				# ОДНА СТОРОНА НА ВЕСЬ ЛЕПЕСТОК, А НЕ НА КАЖДУЮ ТОЧКУ (её кадр
 				# 11.09.2026: «на сгибах лепестков появляются светлые зоны»).
 				#
@@ -14101,20 +14214,11 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 				for ix in range(across + 1):
 					tip_side += Vector3(nrms[mids.size() - 1][ix]).dot(face)
 				var turn: float = -1.0 if tip_side < 0.0 else 1.0
-				var tones := PackedColorArray()
 				for iy in range(mids.size()):
 					for ix in range(across + 1):
 						var n: Vector3 = nrms[iy][ix]
 						nrms[iy][ix] = face if n.length_squared() < 0.000000001 \
 							else n.normalized() * turn
-						if base_spot > 0.0:
-							var u: float = float(ix) / float(across)
-							var v: float = float(vs[iy])
-							var spot: float = (1.0 - smoothstep(0.13, spot_end, v)) \
-								* (1.0 - smoothstep(0.13, 0.43, absf(u - 0.5)))
-							var veins: float = sin(TAU * (5.0 * u + 0.22 * v) + float(k)) * 0.09
-							var blue: float = smoothstep(0.15, 0.95, clampf(v + veins, 0.0, 1.0))
-							tones.append(base_paint.lerp(edge_paint, blue).lerp(stain, base_spot * spot))
 				for iy in range(mids.size() - 1):
 					for ix in range(across):
 						for t in BAND_TRI:
@@ -14124,8 +14228,6 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 							var gx: int = ix + (1 if nxt else 0)
 							var u: float = float(gx) / float(across)
 							var v: float = float(vs[gy])
-							if not tones.is_empty():
-								st.set_color(tones[gy * (across + 1) + gx])
 							st.set_normal(nrms[gy][gx])
 							st.set_uv(Vector2(lerpf(u0, u1, u), lerpf(v_foot, v_tip, v)))
 							st.add_vertex(pts[gy][gx])
@@ -14292,8 +14394,88 @@ func tuft_span_at(p: Dictionary, m: float) -> float:
 
 
 var _coral_plans: Dictionary = {}
+var _coral_mat: ShaderMaterial
+
+
+func _coral_material() -> ShaderMaterial:
+	if _coral_mat == null:
+		var shader := Shader.new()
+		shader.code = "#define LIMAKH_BODY\n" + _blade_mat.shader.code
+		_coral_mat = ShaderMaterial.new()
+		_coral_mat.shader = shader
+		for param in _blade_mat.shader.get_shader_uniform_list():
+			var value: Variant = _blade_mat.get_shader_parameter(param.name)
+			if value != null:
+				_coral_mat.set_shader_parameter(param.name, value)
+	return _coral_mat
+
+
 var _coral_opening: Dictionary = {}
+var _coral_flashes := PackedVector2Array()
+var _coral_flash_count := 0
 var _coral_flower_meshes: Array[Mesh] = []
+var _coral_flower_bounds: Array[AABB] = []
+
+
+func _make_coral_skin() -> ImageTexture:
+	const N := 384
+	var skin := Image.create_empty(N, N, false, Image.FORMAT_R8)
+	var random := RandomNumberGenerator.new()
+	random.seed = 171226
+	for y in range(N):
+		var v: float = TAU * y / N
+		for x in range(N):
+			var u: float = TAU * x / N
+			var flow: float = u + 0.092 * sin(2.0 * v + 3.0 * u) + 0.036 * sin(4.0 * v - u)
+			var ridge: float = sin(flow * 32.0 + 1.6 * sin(7.0 * flow + v))
+			var ripple: float = sin(57.0 * flow - 2.0 * v)
+			var relief: float = 0.55 + 0.076 * sin(flow * 9.0 + v) + 0.017 * ripple
+			relief += 0.06 * sin(13.0 * u + 3.0 * sin(5.0 * v)) * cos(11.0 * v + 3.0 * u)
+			relief -= 0.105 * smoothstep(0.06, 1.0, ridge) * (0.72 + 0.28 * sin(v * 2.0 + u * 5.0))
+			skin.set_pixel(x, y, Color(relief, 0, 0))
+	for cluster in range(54):
+		var centre := Vector2(random.randf(), random.randf()) * N
+		for pit in range(random.randi_range(3, 7)):
+			var spot := centre + Vector2(random.randf_range(-18, 18), random.randf_range(-27, 27))
+			var radius: float = random.randf_range(5.5, 12.0)
+			var reach: int = ceili(radius * 1.55)
+			for j in range(-reach, reach + 1):
+				for i in range(-reach, reach + 1):
+					var d: float = Vector2(i, j * 0.83).length() / radius
+					if d > 1.25:
+						continue
+					var x := posmod(roundi(spot.x) + i, N)
+					var y := posmod(roundi(spot.y) + j, N)
+					var lip: float = 0.115 * (1.0 - smoothstep(0.0, 0.44, absf(d - 0.81)))
+					var hollow: float = 0.31 * (1.0 - smoothstep(0.1, 0.8, d))
+					skin.set_pixel(x, y, Color(clampf(skin.get_pixel(x, y).r + lip - hollow, 0.07, 0.93), 0, 0))
+	var veins := Image.create_empty(N, N, false, Image.FORMAT_R8)
+	for i in range(76):
+		var mid := Vector2(random.randf(), random.randf()) * N
+		var axis := Vector2.UP.rotated(random.randf_range(-1.22, 1.22))
+		var bend := random.randf_range(-16.0, 16.0)
+		var reach := random.randf_range(18.0, 41.0)
+		for j in range(-65, 66):
+			var t := j / 65.0
+			var point := mid + axis * t * reach + axis.orthogonal() * bend * t * t
+			for dx in range(-3, 4):
+				for dy in range(-3, 4):
+					var x := roundi(point.x) + dx
+					var y := roundi(point.y) + dy
+					var cover := clampf(2.9 * (1.0 - t * t) - point.distance_to(Vector2(x, y)), 0.0, 1.0)
+					x = posmod(x, N)
+					y = posmod(y, N)
+					if cover > veins.get_pixel(x, y).r:
+						veins.set_pixel(x, y, Color(cover, 0, 0))
+	var packed := Image.create_empty(N, N, false, Image.FORMAT_RGBA8)
+	for y in range(N):
+		for x in range(N):
+			var dx := skin.get_pixel(posmod(x - 1, N), y).r - skin.get_pixel((x + 1) % N, y).r
+			var dy := skin.get_pixel(x, posmod(y - 1, N)).r - skin.get_pixel(x, (y + 1) % N).r
+			var normal := Vector3(dx * 1.35, dy * 1.35, 1.0).normalized()
+			packed.set_pixel(x, y, Color(skin.get_pixel(x, y).r, 0.5 + normal.x * 0.5, 0.5 + normal.y * 0.5, veins.get_pixel(x, y).r))
+	packed.generate_mipmaps()
+	return ImageTexture.create_from_image(packed)
 
 
 func _make_coral_bud_skin() -> ImageTexture:
@@ -14315,6 +14497,9 @@ func _make_coral_bud_skin() -> ImageTexture:
 
 
 func _forget_coral(pid: int) -> void:
+	for lamp in _coral_plans.get(pid, {}).get("lights", []):
+		lamp.hide()
+		lamp.queue_free()
 	for node in _coral_plans.get(pid, {}).get("flowers", []):
 		node.hide()
 		node.queue_free()
@@ -14337,11 +14522,81 @@ func _coral_templates() -> void:
 			while int(_mix01(salt + 154) > 0.5) != kind - 2:
 				salt += 1
 			_emit_coral_flower(st, salt)
+			st.index()
 		_coral_flower_meshes.append(st.commit())
+	_coral_flower_bounds = _coral_flower_clearance()
+
+
+const CORAL_LIGHT_LIMIT := 16
+
+
+func _coral_light_groups(groups: Array) -> Array:
+	var candidates: Array = []
+	for group in groups:
+		if group["n"] >= 2:
+			candidates.append(group)
+	var selected: Array = []
+	while not candidates.is_empty() and selected.size() < CORAL_LIGHT_LIMIT:
+		var best := 0
+		var highest := -1.0
+		for i in range(candidates.size()):
+			var group: Dictionary = candidates[i]
+			var score := float(group["n"])
+			if not selected.is_empty():
+				var distance: float = Vector3(group["centre"]).distance_squared_to(selected[-1]["centre"])
+				group["nearest"] = minf(distance, group.get("nearest", INF))
+				score = float(group["nearest"]) * sqrt(score)
+			if score > highest:
+				highest = score
+				best = i
+		selected.append(candidates.pop_at(best))
+	return selected
 
 
 func _coral_flower_progress(pid: int, plant: Dictionary) -> void:
-	for node in _coral_plans.get(pid, {}).get("flowers", []):
+	var entry: Dictionary = _coral_plans.get(pid, {})
+	var opened := smoothstep(0.22, 1.0, float(plant.get("coral_bloom", 0.0)))
+	if opened > 0.0 and entry.has("flowers") and not entry.has("lights"):
+		entry["lights"] = []
+		var groups: Array = []
+		for arm in entry["arms"]:
+			var full_size: float = float(arm["scale"]) * CORAL_FLOWER_SCALE * 0.032 * 1.4 * 1.3
+			for shoot in arm["shoots"]:
+				if not shoot.has("flower_pose"):
+					continue
+				var size: float = full_size * float(shoot.get("flower_scale", 1.0))
+				var pose: Transform3D = shoot["flower_pose"]
+				var centre := pose.origin + pose.basis.y * size * 0.78
+				var nearest := -1
+				var limit := size * 3.3
+				for i in range(groups.size()):
+					var group: Dictionary = groups[i]
+					var distance := centre.distance_to(group["centre"])
+					if distance < limit and centre.distance_to(group["first"]) < size * 3.8:
+						nearest = i
+						limit = distance
+				if nearest < 0:
+					groups.append({"first": centre, "centre": centre, "n": 1})
+				else:
+					var cluster: Dictionary = groups[nearest]
+					cluster["n"] += 1
+					cluster["centre"] = Vector3(cluster["centre"]).lerp(centre, 1.0 / float(cluster["n"]))
+		for group in _coral_light_groups(groups):
+			var lamp := OmniLight3D.new()
+			lamp.position = group["centre"]
+			lamp.light_color = Color("659fff")
+			lamp.omni_range = 0.18 + 0.012 * mini(group["n"], 6)
+			lamp.omni_attenuation = 0.65
+			lamp.light_specular = 0.0
+			lamp.light_volumetric_fog_energy = 0.0
+			lamp.distance_fade_enabled = true
+			lamp.distance_fade_begin = 8.0
+			lamp.distance_fade_length = 4.0
+			add_child(lamp)
+			entry["lights"].append(lamp)
+	for lamp in entry.get("lights", []):
+		lamp.light_energy = 0.0 if is_dead(plant) else 0.005 * opened
+	for node in entry.get("flowers", []):
 		node.set_instance_shader_parameter("coral_opening", float(plant.get("coral_bloom", 0.0)))
 		node.set_instance_shader_parameter("coral_age", float(plant.get("coral_after", 0.0)) / CORAL_AFTER)
 
@@ -14365,18 +14620,17 @@ func _coral_sync_flowers(pid: int, entry: Dictionary, p: Dictionary, grown: Pack
 			if not shoot.has("flower") or age < float(shoot["start"]) + float(shoot["span"]):
 				continue
 			var order: float = shoot["flower"]
-			var start: float = _coral_bud_start(order)
-			var height: float = arm["low_height"] if shoot["low"] else arm["height"]
+			var start: float = maxf(_coral_bud_start(order), float(shoot["start"]) + float(shoot["span"]))
+			var height: float = float(arm["scale"]) * CORAL_FLOWER_SCALE * float(shoot.get("flower_scale", 1.0))
 			var size: float = height * 0.032 * 1.4 * 1.3 * smoothstep(start, start + 0.06, age)
 			if size <= 0.0001:
 				continue
 			var salt: int = int(p["salt"]) + int(order * 7000.0)
 			var path: PackedVector3Array = shoot["path"]
-			var up: Vector3 = shoot["way"]
-			var side: Vector3 = up.cross(Vector3.RIGHT).normalized()
-			var flower_basis := Basis(up.cross(-side), up, -side)
-			flower_basis = flower_basis.rotated(up, _mix01(salt + 765) * TAU).scaled(Vector3.ONE * size)
-			var flower: Array = [Transform3D(flower_basis, path[-1]), order]
+			var pose: Transform3D = shoot["flower_pose"]
+			var growth: float = smoothstep(start, start + 0.06, age)
+			var flower: Array = [Transform3D(pose.basis.scaled(Vector3.ONE * size),
+				path[-1].lerp(pose.origin, growth)), order]
 			groups[0].append(flower)
 			groups[1].append(flower)
 			groups[2 + int(_mix01(salt + 154) > 0.5)].append(flower)
@@ -14385,7 +14639,7 @@ func _coral_sync_flowers(pid: int, entry: Dictionary, p: Dictionary, grown: Pack
 	if not entry.has("flowers"):
 		_coral_templates()
 		var nodes: Array[MultiMeshInstance3D] = []
-		for kind in range(4):
+		for kind in range(groups.size()):
 			var batch := MultiMesh.new()
 			batch.transform_format = MultiMesh.TRANSFORM_3D
 			batch.use_custom_data = true
@@ -14393,10 +14647,11 @@ func _coral_sync_flowers(pid: int, entry: Dictionary, p: Dictionary, grown: Pack
 			var node := MultiMeshInstance3D.new()
 			node.multimesh = batch
 			node.set_instance_shader_parameter("coral_module", float(mini(kind + 1, 3)))
+			node.set_instance_shader_parameter("coral_plant", float(pid))
 			add_child(node)
 			nodes.append(node)
 		entry["flowers"] = nodes
-	for kind in range(4):
+	for kind in range(groups.size()):
 		var node: MultiMeshInstance3D = entry["flowers"][kind]
 		var batch: MultiMesh = node.multimesh
 		var group: Array = groups[kind]
@@ -14419,16 +14674,20 @@ func open_coral_at(from: Vector3, to: Vector3) -> bool:
 			continue
 		var candidate: float = best
 		for arm in plan["arms"]:
-			var radius: float = float(arm["height"]) * 0.095
+			if arm.has("blocked"):
+				continue
+			var radius: float = float(arm["scale"]) * CORAL_RADIUS * float(arm["thick"])
 			candidate = _coral_ray(from, to, arm["path"], radius, candidate)
 			for shoot in arm["shoots"]:
+				if shoot.has("blocked"):
+					continue
 				var bough: PackedVector3Array = shoot["path"]
 				candidate = _coral_ray(from, to, bough, float(shoot["radius"]) * 1.24, candidate)
 				if shoot.has("flower"):
-					var height: float = arm["low_height"] if shoot["low"] else arm["height"]
-					var tip: Vector3 = bough[-1]
-					var way: Vector3 = shoot["way"]
-					candidate = _coral_ray(from, to, PackedVector3Array([tip, tip + way * height * 0.074]),
+					var height: float = float(arm["scale"]) * CORAL_FLOWER_SCALE * float(shoot.get("flower_scale", 1.0))
+					var pose: Transform3D = shoot["flower_pose"]
+					candidate = _coral_ray(from, to, PackedVector3Array([bough[-1],
+						pose.origin + pose.basis.y * height * 0.074]),
 						height * 0.028, candidate)
 		if candidate < best:
 			best = candidate
@@ -14454,6 +14713,9 @@ func _coral_ray(from: Vector3, to: Vector3, path: PackedVector3Array, radius: fl
 
 
 func _coral_unfold(delta: float) -> void:
+	if _coral_flashes.is_empty():
+		_coral_flashes.resize(64)
+	var flashes := 0
 	for pid in _coral_opening.keys():
 		if not patches.has(pid) or is_dead(patches[pid]):
 			_coral_opening.erase(pid)
@@ -14463,169 +14725,437 @@ func _coral_unfold(delta: float) -> void:
 		var bloom: float = minf(1.0, before + delta / 1.3)
 		p["coral_bloom"] = bloom
 		_coral_flower_progress(pid, p)
+		if bloom < 0.48 and flashes < _coral_flashes.size():
+			_coral_flashes[flashes] = Vector2(float(pid), bloom)
+			flashes += 1
 		if bloom >= 1.0:
 			_coral_opening.erase(pid)
+	if _blade_mat != null and (flashes > 0 or _coral_flash_count > 0):
+		if flashes > 0:
+			_blade_mat.set_shader_parameter("coral_flashes", _coral_flashes)
+		_blade_mat.set_shader_parameter("coral_flash_count", flashes)
+	if _coral_mat != null and not _coral_plans.is_empty():
+		for key in ["grow_now", "world_now", "wet", "thin_sky", "thin_sky_tint", "shade_tint", "glow", "coral_flash_count"]:
+			_coral_mat.set_shader_parameter(key, _blade_mat.get_shader_parameter(key))
+		if flashes > 0:
+			_coral_mat.set_shader_parameter("coral_flashes", _coral_flashes)
+	_coral_flash_count = flashes
+
+
+const CORAL_FLOWER_SCALE := 0.342
+const CORAL_RADIUS := 0.084
+const CORAL_SHOOT_TAPER := 0.66
 
 
 func _coral_plan(p: Dictionary, def: Dictionary) -> Array:
 	var centre: Vector3 = p["pos"]
 	var random := RandomNumberGenerator.new()
 	random.seed = int(p["salt"])
-	var height: float = float(PlantsData.ITEMS["poppy"]["stem_high"]) * BULK_MAX * 1.18 \
-		* float(def["height_from_poppy"]) * random.randf_range(0.52, 1.0)
+	var rhizome_scale: float = float(def["rhizome_length"]) * random.randf_range(1.0, 1.16) / 1.24
 	var spin: float = random.randf() * TAU
 	var arms: Array = []
-	var tips: Array = []
-	var side_growth: Array[int] = [random.randi_range(0, 6)]
-	var tallest := 0.0
-	var layout: int = posmod(int(p["salt"]), 3)
-	var primary: int = 2 if layout == 1 else 1
-	for arm in range(random.randi_range(3, 5)):
-		var parent_arc := -1
-		var joint := 0
-		var origin: Vector3 = centre
-		var start: float = 0.045 * arm
-		var angle: float = spin + (2.65 if arm == 1 else 0.0)
-		if arm >= primary:
-			parent_arc = arm - 1 if layout == 2 else ((arm - 2) % 2 if layout == 1 else 0)
-			var from: Dictionary = arms[parent_arc]
-			joint = 16 if layout == 2 else [7, 11, 14, 5][arm - primary]
-			origin = from["path"][joint]
-			start = float(from["start"]) + float(from["span"]) * (0.22 + 0.58 * joint / 18.0)
-			var turn: float = -1.0 if arm % 2 == 0 else 1.0
-			angle = float(from["grain"]) - 7.0 + turn * random.randf_range(0.52, 0.90) \
-				if layout == 2 else spin + float(arm) * TAU / 4.5
-		angle += random.randf_range(-0.21, 0.21)
-		var out := Vector3(cos(angle), 0.0, sin(angle))
-		var across: Vector3 = out.cross(Vector3.UP)
-		var reach: float = height * random.randf_range(0.46, 0.85) * (1.45 if parent_arc < 0 else 1.02)
-		var arch: float = height * random.randf_range(0.19, 0.43)
-		var path := PackedVector3Array()
-		var landing: Dictionary = main.grid.calm_surface_near(origin + out * reach)
-		if landing.is_empty() or Vector3(landing["nrm"]).y < 0.25:
-			reach *= 0.55
-		var join_lift := 0.0
-		for i in range(19):
-			var t: float = float(i) / 18.0
-			var arc: float = float(i) / 12.0 if i <= 12 else float(i - 12) / 6.0
-			var s: float = sin(arc * PI)
-			var point: Vector3 = origin + out * (reach * t) + across * (sin(t * TAU) * reach * 0.12)
-			var spot: Dictionary = main.grid.calm_surface_near(point)
-			var ground: float = centre.y
-			if not spot.is_empty() and Vector3(spot["nrm"]).y > 0.25:
-				ground = Vector3(spot["pos"]).y
-			var profile: float = pow(s, 1.2)
-			match arm % 3:
-				1:
-					profile *= 0.65 + 0.35 * sin(t * TAU) ** 2
-				2:
-					profile *= 0.42 + 0.78 * t
-			if i > 12:
-				profile *= 0.72
-			point.y = ground + arch * profile - height * 0.07
-			if parent_arc >= 0:
-				if i == 0:
-					join_lift = origin.y - point.y
-				point.y += join_lift * (1.0 - smoothstep(0.0, 0.44, t))
+	var occupied: Array = []
+	var branches: int = random.randi_range(6, 7)
+	for arm in range(1 + branches * 2):
+		var main_stem := arm == 0
+		var forked := arm > branches
+		var parent_id := arm - branches if forked else (-1 if main_stem else 0)
+		var joint: int = 0 if main_stem else 3 + roundi(13.0 * (arm - 1) / (branches - 1))
+		if forked:
+			joint = random.randi_range(7, 11)
+		var origin: Vector3 = centre if main_stem else arms[parent_id]["path"][joint]
+		var angle: float = spin if main_stem else spin + arm * 2.4 + random.randf_range(-0.3, 0.3)
+		if forked:
+			var heading: Vector3 = origin - Vector3(arms[parent_id]["path"][joint - 1])
+			angle = atan2(heading.z, heading.x) + random.randf_range(0.72, 1.28) * (-1.0 if arm % 2 else 1.0)
+		elif arm == branches or arm == branches - 1:
+			var trunk_axis: Vector3 = origin - Vector3(arms[0]["path"][joint - 1])
+			angle = atan2(trunk_axis.z, trunk_axis.x) + (1.42 if arm == branches else -1.42)
+		var pitch: float = random.randf_range(0.98, 1.30) if main_stem else random.randf_range(0.03, 0.38)
+		var run: float = random.randf_range(0.37, 0.47) * (1.13 - joint * 0.018) if not forked else random.randf_range(0.14, 0.20)
+		var stride: float = rhizome_scale * (1.24 * (2.0 / 3.0) if main_stem else run) / 18.0
+		var start: float = 0.0 if main_stem else 0.09 + joint * 0.016
+		if forked:
+			start = float(arms[parent_id]["start"]) + 0.14
+		var span: float = 0.36 if main_stem else (0.14 if forked else 0.20)
+		var thick: float = 1.0 if main_stem else random.randf_range(0.52, 0.62)
+		if forked:
+			thick = float(arms[parent_id]["thick"]) * 0.65
+		if not main_stem:
+			var parent: Dictionary = arms[parent_id]
+			var local_thick: float = float(parent["thick"]) * lerpf(1.0, float(parent["taper"]), joint / 18.0)
+			thick = minf(thick, local_thick * 0.72)
+		var taper := 0.34 if main_stem else 0.46
+		var turn: float = random.randf_range(0.42, 0.96) * (-1.0 if arm % 2 else 1.0)
+		var rise: float = 1.16 if main_stem else random.randf_range(0.47, 0.83)
+		var path := PackedVector3Array([origin])
+		var roots: Array = []
+		var dip: int = random.randi_range(3, 6) if not main_stem and random.randf() < 0.15 else -20
+		for i in range(1, 19):
+			var target := -1.02 if i >= dip and i < dip + 7 and not forked else rise + 0.24 * sin(i * 0.38 + arm)
+			if main_stem:
+				target += 0.20 * sin(i * 0.78 + spin)
+			else:
+				target *= smoothstep(0.0, 13.0, i)
+			pitch = clampf(lerpf(pitch, target, 0.27) + random.randf_range(-0.19, 0.19), -1.05, 1.35)
+			angle += random.randf_range(-0.19, 0.19) + (0.25 * sin(i * 0.55 + spin) if main_stem
+				else turn * sin(i * PI / 18.0) / 12.0)
+			var direction := Vector3(cos(angle) * cos(pitch), sin(pitch), sin(angle) * cos(pitch))
+			var point: Vector3 = path[-1] + direction * stride
+			var ground: Dictionary = main.grid.calm_surface_near(point)
+			if not ground.is_empty() and Vector3(ground["nrm"]).y > 0.25:
+				var normal: Vector3 = ground["nrm"]
+				var gap: float = (point - Vector3(ground["pos"])).dot(normal)
+				var local_radius: float = rhizome_scale * thick * CORAL_RADIUS * lerpf(1.0, taper, i / 18.0)
+				if gap < local_radius and (i > 3 or gap < 0.0):
+					point += normal * (local_radius - gap)
+					if i > 3 and (roots.is_empty() or i - int(roots[-1]["joint"]) > 4):
+						roots.append({"joint": i, "path": PackedVector3Array([point,
+							point - normal * local_radius, point - normal * local_radius * 2.4]),
+							"radius": local_radius * 0.68})
+					pitch = 0.28
+					dip = -20
 			path.append(point)
+		for pass_i in range(5):
+			var old := path.duplicate()
+			for j in range(1, 18):
+				path[j] = old[j] * 0.5 + (old[j - 1] + old[j + 1]) * 0.25
+		for root in roots:
+			var anchor: Vector3 = path[root["joint"]]
+			var below: Vector3 = root["path"][-1]
+			root["path"] = PackedVector3Array([anchor, anchor.lerp(below, 0.5), below])
 		var shoots: Array = []
-		var root_forks: int = random.randi_range(4, 5)
-		for fork in range(root_forks):
-			var seat: int = [4, 4, 8, 8, 14][fork]
-			var flank: float = -1.0 if fork % 2 == 0 else 1.0
-			var way: Vector3 = (Vector3.UP + out * (0.24 + 0.04 * seat) \
-				+ across * flank * random.randf_range(0.35, 0.65)).normalized()
-			var reach_time: float = maxf(2.0 / STAGES, start + 0.11) + fork * 0.017
-			var first: int = shoots.size()
-			var ceiling: float = maxf(centre.y + height * 0.94, path[seat].y + height * 0.35)
-			_coral_shoot(shoots, tips, random, path[seat], way, height, ceiling,
-				0, random.randi_range(2, 4), -1, reach_time, side_growth)
-			tallest = maxf(tallest, _coral_rise(shoots, first, path[seat].y))
-		arms.append({"path": path, "shoots": shoots, "height": height, "grain": angle + 7.0,
-			"out": out, "root_shoots": root_forks, "start": start, "span": 0.14 if parent_arc >= 0 else 0.23,
-			"parent_arc": parent_arc, "joint": joint})
-	_coral_flowers(tips, random)
-	var low_tips: Array = []
-	for i in range(arms.size()):
-		var arm: Dictionary = arms[i]
+		var entry := {"path": path, "shoots": shoots, "scale": rhizome_scale, "grain": angle + 17.0,
+			"roots": roots, "thick": thick, "start": start, "span": span,
+			"parent_arc": parent_id, "joint": joint, "taper": taper}
+		arms.append(entry)
+		var radius: float = rhizome_scale * thick * CORAL_RADIUS
+		if not main_stem:
+			var support: Dictionary = arms[parent_id]
+			if support.has("blocked"):
+				entry["blocked"] = true
+				continue
+			if _coral_hits(path, radius, occupied, support, radius * taper):
+				var cleared := false
+				for degrees in [25.0, -25.0, 50.0, -50.0, 80.0, -80.0]:
+					var trial := PackedVector3Array()
+					var turn_angle := deg_to_rad(degrees)
+					for point in path:
+						trial.append(origin + (point - origin).rotated(Vector3.UP, turn_angle))
+					if not _coral_hits(trial, radius, occupied, support, radius * taper):
+						for i in range(1, trial.size()):
+							var ground: Dictionary = main.grid.calm_surface_near(trial[i])
+							if not ground.is_empty() and (trial[i] - Vector3(ground["pos"])).dot(ground["nrm"]) < -0.02:
+								break
+							if i == trial.size() - 1:
+								cleared = true
+						if cleared:
+							path = trial
+							entry["path"] = path
+							angle += turn_angle
+							for root in roots:
+								var at: Vector3 = path[root["joint"]]
+								var ground: Dictionary = main.grid.calm_surface_near(at)
+								if ground.is_empty() or at.distance_to(ground["pos"]) > float(root["radius"]) * 2.0:
+									root["path"] = PackedVector3Array()
+									continue
+								var below: Vector3 = Vector3(ground["pos"]) - Vector3(ground["nrm"]) * float(root["radius"])
+								root["path"] = PackedVector3Array([at, at.lerp(below, 0.5), below])
+							entry["roots"] = roots.filter(func(root: Dictionary) -> bool: return not root["path"].is_empty())
+							break
+				if not cleared:
+					entry["blocked"] = true
+					continue
+		occupied.append({"path": path, "radius": radius, "tip": radius * taper,
+			"bounds": _coral_bounds(path, radius), "owner": entry})
+		var tangent_end: Vector3 = (path[-1] - path[-2]).normalized()
+		var radial_end := tangent_end.cross(Vector3.UP).normalized()
+		if radial_end.is_zero_approx():
+			radial_end = Vector3.RIGHT
+		var terminal_count: int = 3 if main_stem else 2 + int(random.randf() < 0.45)
+		var occupied_before := occupied.size() - 1
+		var terminal := 0
+		for tip in range(terminal_count):
+			var radial := radial_end.rotated(tangent_end, spin + TAU * float(tip) / terminal_count)
+			var heading := (tangent_end * 0.73 + radial + Vector3.UP * 0.32).normalized()
+			var girth := radius * taper
+			var first := shoots.size()
+			_coral_shoot(shoots, random, path[-1], heading, radial,
+				rhizome_scale * (0.61 if main_stem else random.randf_range(0.47, 0.57)), 0, -1,
+				start + span, girth, girth * 0.54)
+			var shoot: Dictionary = shoots[first]
+			shoot["terminal"] = true
+			_coral_place_shoot(shoot, entry, occupied)
+			if not shoot.has("blocked"):
+				terminal += 1
+		if terminal < 2 and not main_stem:
+			entry["blocked"] = true
+			occupied.resize(occupied_before)
+			continue
+		var count: int = 2 if forked else (6 if main_stem else 4)
+		for fork in range(count):
+			var seat: int = 8 + roundi(8.0 * fork / (count - 1))
+			var tangent: Vector3 = (path[seat] - path[seat - 1]).normalized()
+			var azimuth: float = angle + fork * 2.4 + random.randf_range(-0.34, 0.34)
+			var way := (Vector3(cos(azimuth), random.randf_range(-0.15, 1.08), sin(azimuth)) + tangent * 0.65).normalized()
+			var reach_time: float = start + span * (0.23 + 0.77 * seat / 18.0)
+			var girth: float = rhizome_scale * thick * CORAL_RADIUS * lerpf(1.0, taper, seat / 18.0)
+			var radial: Vector3 = way.slide(tangent).normalized()
+			way = (radial + tangent * 0.36 + Vector3.UP * (0.32 if main_stem else 0.78)).normalized()
+			var fan := way.cross(Vector3.UP).normalized()
+			if fan.is_zero_approx():
+				fan = Vector3.RIGHT
+			_coral_shoot(shoots, random, path[seat], way, fan, rhizome_scale * (random.randf_range(0.56, 0.74) if main_stem else random.randf_range(0.48, 0.61)),
+				0, -1, reach_time, girth, girth * 1.05)
+	for arm in arms:
+		if arm.has("blocked") or arm["parent_arc"] > 0:
+			continue
 		var path: PackedVector3Array = arm["path"]
+		for seat in [11, 15]:
+			var tangent := (path[seat + 1] - path[seat - 1]).normalized()
+			var fan := tangent.cross(Vector3.UP).normalized()
+			if fan.is_zero_approx():
+				fan = Vector3.RIGHT
+			var direction := (fan * (1.0 if seat == 11 else -1.0) + tangent * 0.26 + Vector3.UP * 0.91).normalized()
+			var girth: float = rhizome_scale * arm["thick"] * CORAL_RADIUS * lerpf(1.0, arm["taper"], seat / 18.0)
+			var reach_time: float = arm["start"] + arm["span"] * (0.23 + 0.77 * seat / 18.0)
+			_coral_shoot(arm["shoots"], random, path[seat], direction, tangent, rhizome_scale * 0.53,
+				0, -1, reach_time, girth, girth * 1.05)
+	_coral_space(arms, occupied)
+	var tips: Array = []
+	for arm in arms:
+		if arm.has("blocked"):
+			continue
 		var shoots: Array = arm["shoots"]
-		var out: Vector3 = arm["out"]
-		var across: Vector3 = out.cross(Vector3.UP)
-		arm["low_height"] = height / 3.0
-		for fork in range(roundi(float(arm["root_shoots"]) * 1.5)):
-			var seat: int = [3, 5, 7, 10, 15, 6, 9, 16][fork]
-			var flank: float = 1.0 if fork % 2 == 0 else -1.0
-			var way: Vector3 = (Vector3.UP + out * random.randf_range(-0.2, 0.5) \
-				+ across * flank * random.randf_range(0.25, 0.55)).normalized()
-			var base: Vector3 = path[seat]
-			var reach_time: float = maxf(0.27, float(arm["start"]) + 0.12) + fork * 0.012
-			var first: int = shoots.size()
-			_coral_shoot(shoots, low_tips, random, base, way, height, INF,
-				0, random.randi_range(1, 2), -1, reach_time, side_growth, false, true)
-			var target: float = tallest * lerpf(0.305, 0.325, _mix01(int(p["salt"]) + i * 109 + fork * 43))
-			var shoot_scale: float = target / _coral_rise(shoots, first, base.y)
-			for idx in range(first, shoots.size()):
-				var shoot: Dictionary = shoots[idx]
-				var bough: PackedVector3Array = shoot["path"]
-				for j in range(bough.size()):
-					bough[j] = base + (bough[j] - base) * shoot_scale
-				shoot["path"] = bough
-				shoot["radius"] = float(shoot["radius"]) * shoot_scale * 2.8
-	_coral_flowers(low_tips, random, 0.75 / 4.0)
-	_coral_space(arms)
+		var parents := {}
+		for shoot in shoots:
+			if not shoot.has("blocked"):
+				parents[shoot["parent"]] = true
+		for i in range(shoots.size()):
+			if not shoots[i].has("blocked") and not parents.has(i):
+				tips.append(shoots[i])
+	_coral_flowers(tips, random)
+	_coral_seat_flowers(arms, int(p["salt"]))
+	for arm in arms:
+		if arm.has("blocked"):
+			continue
+		var shoots: Array = arm["shoots"]
+		var flowering := {}
+		for i in range(shoots.size() - 1, -1, -1):
+			var shoot: Dictionary = shoots[i]
+			if shoot.has("flower") or flowering.has(i):
+				flowering[shoot["parent"]] = true
+			elif not shoot.has("terminal"):
+				shoot["blocked"] = true
 	return arms
 
 
-func _coral_space(arms: Array) -> void:
-	var occupied: Array = []
-	for low in [false, true]:
-		for arm in arms:
-			var shoots: Array = arm["shoots"]
-			for idx in range(shoots.size()):
-				var shoot: Dictionary = shoots[idx]
-				if shoot["low"] != low:
-					continue
-				var original: PackedVector3Array = shoot["path"]
-				var base: Vector3 = original[0]
-				var next: bool = false
-				var parent: int = shoot["parent"]
-				if parent >= 0:
-					var before: Dictionary = shoots[parent]
-					next = int(before.get("next", -1)) == idx
-					var parent_path: PackedVector3Array = before["path"]
-					base = parent_path[-1 if next else -2]
-				var radius: float = shoot["radius"]
-				var best: PackedVector3Array
-				var fewest: int = 0x7fffffff
-				var reach: float = deg_to_rad(15.0 if next else 28.0)
-				for turn in [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0, 4.0, -4.0]:
-					var angle: float = reach * float(turn)
-					var candidate := PackedVector3Array()
-					for j in range(original.size()):
-						var ramp: float = smoothstep(0.0, 0.65, float(j) / float(original.size() - 1))
-						candidate.append(base + (original[j] - original[0]).rotated(Vector3.UP, angle * ramp))
-					var hits: int = _coral_hits(candidate, radius, occupied, fewest)
-					if hits < fewest:
-						best = candidate
-						fewest = hits
-						if hits == 0:
-							break
-				if fewest > 0:
-					var full: PackedVector3Array = best
-					for length_ratio in [0.85, 0.70, 0.55, 0.40, 0.25, 0.16]:
-						var shorter := PackedVector3Array()
-						for point in full:
-							shorter.append(base.lerp(point, length_ratio))
-						var hits: int = _coral_hits(shorter, radius, occupied, fewest)
-						if hits < fewest:
-							best = shorter
-							fewest = hits
-							if hits == 0:
-								break
-				shoot["path"] = best
-				shoot["way"] = (best[-1] - best[-2]).normalized()
-				occupied.append({"path": best, "radius": radius, "bounds": _coral_bounds(best, radius)})
+func _coral_seat_flowers(arms: Array, salt: int) -> void:
+	_coral_templates()
+	var parts: Array[AABB] = _coral_flower_bounds
+	var canopy: AABB = parts[0]
+	for part in parts:
+		canopy = canopy.merge(part)
+	var stems: Array = []
+	for arm in arms:
+		if arm.has("blocked"):
+			continue
+		var path: PackedVector3Array = arm["path"]
+		var weight: float = float(arm["scale"]) * CORAL_RADIUS * float(arm["thick"])
+		_coral_stem_segments(stems, path, weight, weight * float(arm["taper"]))
+		for root in arm["roots"]:
+			_coral_stem_segments(stems, root["path"], root["radius"], float(root["radius"]) * 0.25)
+		var shoots: Array = arm["shoots"]
+		for i in range(shoots.size()):
+			var shoot: Dictionary = shoots[i]
+			if shoot.has("blocked"):
+				continue
+			var radius: float = shoot["radius"]
+			_coral_stem_segments(stems, shoot["path"], radius, radius * CORAL_SHOOT_TAPER, shoot)
+	var cells := {}
+	for stem in stems:
+		_coral_index(cells, stem)
+	var extent := canopy.position.abs().max(canopy.end.abs()).length()
+	for arm in arms:
+		for shoot in arm["shoots"]:
+			if not shoot.has("flower"):
+				continue
+			var height: float = float(arm["scale"]) * CORAL_FLOWER_SCALE
+			var size: float = height * 0.032 * 1.4 * 1.3
+			var turn: float = _mix01(salt + int(float(shoot["flower"]) * 7000.0) + 765) * TAU
+			var centre: Vector3 = shoot["path"][-1]
+			var reach: float = size * extent + float(shoot["radius"])
+			var nearby := _coral_nearby(cells, AABB(centre, Vector3.ZERO).grow(reach))
+			var pose: Variant = _coral_find_seat(shoot, size, turn, canopy, parts, nearby)
+			if pose == null:
+				for flower_scale in [0.85, 0.70, 0.55, 0.40]:
+					pose = _coral_find_seat(shoot, size * flower_scale, turn, canopy, parts, nearby)
+					if pose != null:
+						shoot["flower_scale"] = flower_scale
+						break
+			if pose == null:
+				shoot.erase("flower")
+			else:
+				shoot["flower_pose"] = pose
+
+
+func _coral_flower_clearance() -> Array[AABB]:
+	var petals := AABB()
+	var centre := AABB()
+	var found_petal := false
+	for kind in [2, 3]:
+		var arrays: Array = _coral_flower_meshes[kind].surface_get_arrays(0)
+		var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var tags: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV2]
+		for i in range(vertices.size()):
+			if tags[i] == Vector2(-1.0, -2.0):
+				petals = petals.expand(vertices[i]) if found_petal else AABB(vertices[i], Vector3.ZERO)
+				found_petal = true
+			else:
+				centre = centre.expand(vertices[i])
+	var shell_scale := Transform3D(Basis.from_scale(Vector3(1.22, 1.14, 1.22)), Vector3.ZERO)
+	var shell: AABB = shell_scale * _coral_flower_meshes[1].get_aabb()
+	var parts: Array[AABB] = [_coral_flower_meshes[0].get_aabb().expand(Vector3.ZERO),
+		shell.expand(Vector3.ZERO), centre]
+	for step in range(3):
+		var from: float = float(step) / 3.0
+		var to: float = float(step + 1) / 3.0
+		var start := Transform3D(Basis.from_scale(Vector3(from, sqrt(from), from)), Vector3.ZERO)
+		var end := Transform3D(Basis.from_scale(Vector3(to, sqrt(to), to)), Vector3.ZERO)
+		parts.append((start * petals).merge(end * petals))
+	return parts
+
+
+func _coral_stem_segments(stems: Array, path: PackedVector3Array, foot: float, tip: float,
+		tip_owner: Dictionary = {}) -> void:
+	for i in range(path.size() - 1):
+		var radius: float = lerpf(foot, tip, float(i) / float(path.size() - 1)) * 1.24
+		var span := PackedVector3Array([path[i], path[i + 1]])
+		stems.append({"a": span[0], "b": span[1], "r": radius, "bounds": _coral_bounds(span, radius),
+			"tip_owner": tip_owner if i >= path.size() - 3 else {}})
+
+
+func _coral_find_seat(shoot: Dictionary, size: float, turn: float, canopy: AABB,
+		parts: Array[AABB], stems: Array) -> Variant:
+	var path: PackedVector3Array = shoot["path"]
+	var tip: Vector3 = path[-1]
+	var up: Vector3 = shoot["way"]
+	var side: Vector3 = (Vector3.RIGHT if absf(up.x) < 0.95 else Vector3.FORWARD).cross(up).normalized()
+	var forward: Vector3 = up.cross(side)
+	var directions: Array[Vector3] = [up, (up + side * 0.55).normalized(),
+		(up - side * 0.55).normalized(), (up + forward * 0.55).normalized(),
+		(up - forward * 0.55).normalized()]
+	var origin: Vector3 = tip + up * float(shoot["radius"]) * CORAL_SHOOT_TAPER * 0.60
+	for direction in directions:
+		var along: Vector3 = direction
+		var across: Vector3 = (Vector3.RIGHT if absf(along.x) < 0.95 else Vector3.FORWARD).cross(along).normalized()
+		var frame := Basis(along.cross(across), along, across).rotated(along, turn)
+		var full := Transform3D(frame.scaled(Vector3.ONE * size), origin)
+		var box: AABB = full * canopy
+		var inverse: Transform3D = full.affine_inverse()
+		var blocked := false
+		for stem in stems:
+			if is_same(stem["tip_owner"], shoot) or not box.intersects(stem["bounds"]):
+				continue
+			var radius: float = stem["r"]
+			var a_local: Vector3 = inverse * Vector3(stem["a"])
+			var b_local: Vector3 = inverse * Vector3(stem["b"])
+			for part in parts:
+				if part.grow(radius / size + 0.025).intersects_segment(a_local, b_local) != null:
+					blocked = true
+					break
+			if blocked:
+				break
+		if not blocked:
+			return Transform3D(frame, origin)
+	return null
+
+
+const CORAL_CELL := 0.15
+
+
+func _coral_index(cells: Dictionary, item: Dictionary) -> void:
+	var box: AABB = item["bounds"]
+	var lo := Vector3i((box.position / CORAL_CELL).floor())
+	var hi := Vector3i((box.end / CORAL_CELL).floor())
+	for x in range(lo.x, hi.x + 1):
+		for y in range(lo.y, hi.y + 1):
+			for z in range(lo.z, hi.z + 1):
+				var key := Vector3i(x, y, z)
+				if not cells.has(key):
+					cells[key] = []
+				cells[key].append(item)
+
+
+func _coral_nearby(cells: Dictionary, box: AABB) -> Array:
+	var lo := Vector3i((box.position / CORAL_CELL).floor())
+	var hi := Vector3i((box.end / CORAL_CELL).floor())
+	var result: Array = []
+	for x in range(lo.x, hi.x + 1):
+		for y in range(lo.y, hi.y + 1):
+			for z in range(lo.z, hi.z + 1):
+				for item in cells.get(Vector3i(x, y, z), []):
+					var bounds: AABB = item["bounds"]
+					if box.intersects(bounds) and Vector3i((box.position.max(bounds.position) / CORAL_CELL).floor()) == Vector3i(x, y, z):
+						result.append(item)
+	return result
+
+
+func _coral_space(arms: Array, occupied: Array) -> void:
+	var cells := {}
+	for item in occupied:
+		_coral_index(cells, item)
+	for arm in arms:
+		if arm.has("blocked"):
+			continue
+		var shoots: Array = arm["shoots"]
+		for shoot in shoots:
+			if shoot.has("terminal"):
+				continue
+			var parent: int = shoot["parent"]
+			var support: Dictionary = arm if parent < 0 else shoots[parent]
+			_coral_place_shoot(shoot, support, occupied, cells)
+
+
+func _coral_place_shoot(shoot: Dictionary, support: Dictionary, occupied: Array, cells: Dictionary = {}) -> void:
+	if support.has("blocked"):
+		shoot["blocked"] = true
+		return
+	var original: PackedVector3Array = shoot["path"]
+	var base: Vector3 = original[0]
+	if int(shoot["parent"]) >= 0:
+		base = support["path"][-1]
+	var radius: float = shoot["radius"]
+	var nearby := occupied
+	if not cells.is_empty():
+		var reach := 0.0
+		for point in original:
+			reach = maxf(reach, point.distance_to(original[0]))
+		nearby = _coral_nearby(cells, AABB(base, Vector3.ZERO).grow(reach + radius))
+	var forward := (original[-1] - original[0]).normalized()
+	var sideways := forward.cross(Vector3.UP).normalized()
+	var directions: Array[Vector2] = [Vector2.ZERO, Vector2(1, 0), Vector2(-1, 0),
+		Vector2(0, 1), Vector2(0, -1), Vector2(2, 0), Vector2(-2, 0),
+		Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1),
+		Vector2(3, 0), Vector2(-3, 0), Vector2(0, 2), Vector2(0, -2)]
+	for length_ratio in [1.0, 0.85, 0.70]:
+		for turn in directions:
+			var yaw := deg_to_rad(turn.x * 26.0)
+			var pitch := deg_to_rad(turn.y * 25.0)
+			var tilt := Basis(sideways, pitch) if not sideways.is_zero_approx() else Basis.IDENTITY
+			var turn_basis := Basis(Vector3.UP, yaw) * tilt
+			var candidate := PackedVector3Array([base])
+			for j in range(1, original.size()):
+				candidate.append(base + turn_basis * (original[j] - original[0]) * length_ratio)
+			if not _coral_hits(candidate, radius, nearby, support, radius * CORAL_SHOOT_TAPER):
+				shoot["path"] = candidate
+				shoot["way"] = (candidate[-1] - candidate[-2]).normalized()
+				occupied.append({"path": candidate, "radius": radius, "tip": radius * CORAL_SHOOT_TAPER,
+					"bounds": _coral_bounds(candidate, radius), "owner": shoot})
+				if not cells.is_empty():
+					_coral_index(cells, occupied[-1])
+				return
+	shoot["blocked"] = true
 
 
 func _coral_bounds(path: PackedVector3Array, radius: float) -> AABB:
@@ -14635,38 +15165,41 @@ func _coral_bounds(path: PackedVector3Array, radius: float) -> AABB:
 	return bounds.grow(radius)
 
 
-func _coral_hits(path: PackedVector3Array, radius: float, occupied: Array, limit: int) -> int:
-	var hits := 0
+func _coral_hits(path: PackedVector3Array, radius: float, occupied: Array, support: Dictionary,
+		tip_radius: float = -1.0) -> bool:
 	var bounds: AABB = _coral_bounds(path, radius)
 	for item in occupied:
 		if not bounds.intersects(item["bounds"]):
 			continue
 		var other: PackedVector3Array = item["path"]
 		var other_r: float = item["radius"]
-		var joined: float = (radius + other_r) * 1.20
-		for i in range(path.size() - 1):
-			var r: float = radius * lerpf(0.96, 0.62, float(i) / float(path.size() - 1))
-			for j in range(other.size() - 1):
-				var gap: float = r + other_r * lerpf(0.96, 0.62, float(j) / float(other.size() - 1))
+		var tip: float = item["tip"]
+		var attached := is_same(item["owner"], support) or other[0].is_equal_approx(path[0])
+		for j in range(other.size() - 1):
+			var other_width: float = lerpf(other_r, tip, float(j) / float(other.size() - 1))
+			var join_gap: float = radius + other_width
+			var joint := attached and Geometry3D.get_closest_point_to_segment(path[0],
+				other[j], other[j + 1]).distance_squared_to(path[0]) <= join_gap * join_gap * 1.65
+			for i in range(path.size() - 1):
+				var gap := join_gap
+				if tip_radius > 0.0:
+					gap = other_width + lerpf(radius, tip_radius, float(i) / float(path.size() - 1))
+				var a: Vector3 = path[i]
+				var b: Vector3 = path[i + 1]
+				if joint:
+					var reach: float = join_gap * (1.52 if is_same(item["owner"], support) else 1.18)
+					if b.distance_squared_to(path[0]) <= reach * reach:
+						continue
+					if a.distance_squared_to(path[0]) < reach * reach:
+						a = path[0] + (b - path[0]).normalized() * reach
 				var points: PackedVector3Array = Geometry3D.get_closest_points_between_segments(
-					path[i], path[i + 1], other[j], other[j + 1])
-				if points[0].distance_squared_to(path[0]) > joined * joined \
-						and points[0].distance_squared_to(points[1]) < gap * gap:
-					hits += 1
-					if hits >= limit:
-						return hits
-	return hits
+					a, b, other[j], other[j + 1])
+				if points[0].distance_squared_to(points[1]) < gap * gap:
+					return true
+	return false
 
 
-func _coral_rise(shoots: Array, first: int, from_y: float) -> float:
-	var rise := 0.0
-	for i in range(first, shoots.size()):
-		for point in shoots[i]["path"]:
-			rise = maxf(rise, point.y - from_y)
-	return rise
-
-
-func _coral_flowers(tips: Array, random: RandomNumberGenerator, share: float = 0.75) -> void:
+func _coral_flowers(tips: Array, random: RandomNumberGenerator) -> void:
 	var order: Array = []
 	for i in range(tips.size()):
 		order.append(i)
@@ -14675,55 +15208,43 @@ func _coral_flowers(tips: Array, random: RandomNumberGenerator, share: float = 0
 		var value: int = order[i]
 		order[i] = order[j]
 		order[j] = value
-	var flowering: int = roundi(float(tips.size()) * share)
+	var flowering: int = tips.size()
 	for i in range(flowering):
 		tips[order[i]]["flower"] = float(i) / float(maxi(1, flowering - 1))
 
 
-func _coral_shoot(shoots: Array, tips: Array, random: RandomNumberGenerator,
-		seat: Vector3, way: Vector3, height: float, ceiling: float, depth: int, forks: int,
-		parent: int, start: float, side_growth: Array[int], stub: bool = false,
-		low: bool = false) -> void:
-	var length: float = height * 0.24 * pow(0.71, depth) * random.randf_range(0.78, 1.12)
-	if stub:
-		length *= random.randf_range(0.22, 0.36)
-	var side: Vector3 = way.cross(Vector3.UP).normalized()
-	var bend: float = random.randf_range(-0.35, 0.35)
-	var curl: float = 0.16 + 0.38 * bend
+func _coral_shoot(shoots: Array, random: RandomNumberGenerator,
+		seat: Vector3, way: Vector3, fan: Vector3, height: float, depth: int,
+		parent: int, start: float, support: float, buried: float = 0.0) -> void:
+	var length: float = height * [0.060, 0.042, 0.033, 0.030][depth] * random.randf_range(0.90, 1.10)
+	var radius: float = minf(height * 0.033 * pow(0.55, depth), support * (0.69 if depth == 0 else 0.86))
+	length = minf(length, radius * 2.8 + 0.021)
+	var side := fan.slide(way).normalized()
+	var curve := (side * random.randf_range(-0.26, 0.26) + Vector3.UP * 0.27) * length
+	var sweep := Vector3.ZERO
+	if parent >= 0:
+		var incoming: Vector3 = shoots[parent]["way"]
+		sweep = (incoming - way) * length * 0.63
 	var path := PackedVector3Array()
-	var segments: int = 2 if stub else (4 if depth >= 2 else 5)
-	for i in range(segments + 1):
-		var t: float = float(i) / float(segments)
-		var point: Vector3 = seat + length * (way * t + (side * bend + Vector3.UP * curl) * t * t)
-		point.y = minf(point.y, ceiling)
-		path.append(point)
-	var radius: float = height * 0.037 * pow(0.68, depth)
-	if depth == 0 or stub:
-		radius *= 1.18
-	var index: int = shoots.size()
-	var shoot: Dictionary = {"path": path, "radius": radius, "parent": parent,
-		"start": start, "span": 0.026 if stub else maxf(0.030, 0.068 - float(depth) * 0.010),
-		"way": way, "stub": stub, "low": low}
+	for i in range(4):
+		var t := float(i) / 3.0
+		path.append(seat + way * (length + buried) * t + curve * t * t + sweep * t * (1.0 - t))
+	var index := shoots.size()
+	var span := 0.055 - depth * 0.007
+	var shoot := {"path": path, "radius": radius, "parent": parent,
+		"start": start, "span": span, "way": (path[-1] - path[-2]).normalized()}
 	shoots.append(shoot)
-	if stub:
+	if depth == 3:
 		return
-	if depth == forks:
-		tips.append(shoot)
-		return
-	var next: Vector3 = (way + Vector3.UP * (0.18 + curl) + side * bend).normalized()
-	var split: float = -1.0 if random.randf() < 0.5 else 1.0
-	var branch: Vector3 = (way * 0.72 + side * split * random.randf_range(0.58, 1.2) \
-		+ Vector3.UP * bend * 0.6).normalized()
-	var later: float = start + float(shoot["span"])
-	shoot["next"] = shoots.size()
-	_coral_shoot(shoots, tips, random, path[-1], next, height, ceiling,
-		depth + 1, forks, index, later, side_growth, false, low)
-	side_growth[0] += 3
-	var stops: bool = side_growth[0] >= 7
-	side_growth[0] %= 7
-	var side_forks: int = depth + 1 if low else mini(forks, depth + 2)
-	_coral_shoot(shoots, tips, random, path[-2], branch, height, ceiling,
-		depth + 1, side_forks, index, later, side_growth, stops, low)
+	var spread: float = [1.25, 1.02, 0.85][depth]
+	var turn: float = random.randf_range(-0.28, 0.28)
+	var axis := (way + Vector3.UP * 0.55).normalized()
+	var branches: int = 2 + int(random.randf() < (0.62 if depth == 2 else 0.19))
+	for branch in range(branches):
+		var radial := side.rotated(way, turn + TAU * float(branch) / branches)
+		var child := (axis + radial.slide(Vector3.UP).normalized() * spread + Vector3.UP * turn * 0.6).normalized()
+		_coral_shoot(shoots, random, path[-1], child, radial,
+			height, depth + 1, index, start + span, radius * CORAL_SHOOT_TAPER)
 
 
 func _coral_path(path: PackedVector3Array, k: float) -> PackedVector3Array:
@@ -14733,30 +15254,6 @@ func _coral_path(path: PackedVector3Array, k: float) -> PackedVector3Array:
 	if whole + 1 < path.size() and last > float(whole) + 0.0001:
 		shown.append(path[whole].lerp(path[whole + 1], last - float(whole)))
 	return shown
-
-
-func _coral_axis(shoots: Array, first: Dictionary, age: float) -> Dictionary:
-	var shown := PackedVector3Array()
-	var segment: Dictionary = first
-	var tip_radius: float = float(first["radius"]) * 0.38
-	var foot_radius := 0.0
-	while not segment.is_empty():
-		var start: float = segment["start"]
-		var amount: float = smoothstep(start, start + float(segment["span"]), age)
-		var part: PackedVector3Array = _coral_path(segment["path"], amount)
-		if part.size() < 2:
-			break
-		if shown.is_empty():
-			shown = part
-			foot_radius = float(first["radius"]) * lerpf(0.74, 1.0, amount)
-		else:
-			shown.append_array(part.slice(1))
-		var end_scale: float = 0.73 if segment["stub"] else 0.54
-		tip_radius = lerpf(tip_radius, float(segment["radius"]) * end_scale, amount)
-		if amount < 1.0 or not segment.has("next"):
-			break
-		segment = shoots[segment["next"]]
-	return {"path": shown, "foot_radius": foot_radius, "tip_radius": tip_radius}
 
 
 func _emit_coral(st: SurfaceTool, p: Dictionary, def: Dictionary, slice_i: int,
@@ -14770,7 +15267,7 @@ func _emit_coral(st: SurfaceTool, p: Dictionary, def: Dictionary, slice_i: int,
 			for shoot in arm["shoots"]:
 				if shoot.has("flower"):
 					bloom_ready = maxf(bloom_ready, maxf(float(shoot["start"]) + float(shoot["span"]),
-						_coral_bud_start(float(shoot["flower"])) + 0.06))
+						_coral_bud_start(float(shoot["flower"]))) + 0.06)
 		entry = {"salt": p["salt"], "pos": p["pos"], "arms": plan, "ready": bloom_ready}
 		_coral_plans[pid] = entry
 	var arms: Array = entry["arms"]
@@ -14782,8 +15279,9 @@ func _emit_coral(st: SurfaceTool, p: Dictionary, def: Dictionary, slice_i: int,
 		var start: float = arm["start"]
 		var parent_arc: int = arm["parent_arc"]
 		var joined: bool = parent_arc < 0 or grown[parent_arc] >= float(arm["joint"]) / 18.0
-		grown.append(smoothstep(start, start + float(arm["span"]), age) if joined else 0.0)
-	_coral_sync_flowers(pid, entry, p, grown)
+		grown.append(smoothstep(start, start + float(arm["span"]), age) if joined and not arm.has("blocked") else 0.0)
+	if _joint_probe.is_empty():
+		_coral_sync_flowers(pid, entry, p, grown)
 	for i in range(slice_i, arms.size(), slices):
 		var arm: Dictionary = arms[i]
 		var path: PackedVector3Array = arm["path"]
@@ -14791,38 +15289,69 @@ func _emit_coral(st: SurfaceTool, p: Dictionary, def: Dictionary, slice_i: int,
 		if k <= 0.001:
 			continue
 		have = true
-		var weight: float = float(arm["height"]) * lerpf(0.083, 0.109, age) \
-			* (0.72 if int(arm["parent_arc"]) >= 0 else 1.0)
-		var bark := Vector2(Vector3(p["pos"]).y, float(arm["height"]) * 0.65)
-		var wood: Color = Color("75422e").lerp(Color("994729"), float(i) / float(arms.size()))
-		_emit_tube(st, _coral_path(path, k), weight, weight * 0.53, Vector3.UP,
-			wood, stage, arm["grain"], bark, Vector3.ZERO, 0.38 if int(arm["parent_arc"]) >= 0 else 1.0, true)
+		var weight: float = float(arm["scale"]) * lerpf(0.064, CORAL_RADIUS, age) \
+			* float(arm["thick"])
+		var wood := Color("91a6b0")
+		var base_heat: float = float(arm["joint"]) / 18.0 * 0.61
+		if arm["parent_arc"] > 0:
+			var source: Dictionary = arms[arm["parent_arc"]]
+			base_heat = lerpf(float(source["joint"]) / 18.0 * 0.61, 0.71, float(arm["joint"]) / 18.0)
+		var end_heat: float = 0.61 if i == 0 else 0.71
+		var bark := Vector2(base_heat, lerpf(base_heat, end_heat, k))
+		var trunk := _coral_path(path, k)
+		if i == 0:
+			trunk.insert(0, path[0] - Vector3(p["nrm"]).normalized() * weight * 1.45)
+		var tip_radius: float = weight * lerpf(1.0, arm["taper"], k)
+		var support_axis := Vector3.ZERO
+		var support_r := 0.0
+		if i > 0:
+			var source: Dictionary = arms[arm["parent_arc"]]
+			var joint: int = arm["joint"]
+			var spine: PackedVector3Array = source["path"]
+			support_axis = (spine[joint + 1] - spine[joint - 1]).normalized()
+			support_r = float(source["scale"]) * lerpf(0.064, CORAL_RADIUS, age) * float(source["thick"]) * lerpf(1.0, source["taper"], joint / 18.0)
+		_emit_tube(st, trunk, weight, tip_radius, Vector3.UP, wood, stage, arm["grain"], bark,
+			Vector3.ZERO, 1.16 if i == 0 else 1.26, true, 0.68, support_axis, support_r)
+		for root in arm["roots"]:
+			var at: float = float(root["joint"]) / 18.0
+			var reach: float = smoothstep(at - 0.0001, minf(at + 0.12, 1.0), k)
+			if reach > 0.001:
+				var heat: float = lerpf(base_heat, end_heat, at)
+				_emit_tube(st, _coral_path(root["path"], reach), root["radius"], float(root["radius"]) * 0.25,
+					Vector3.RIGHT, wood, stage, arm["grain"], Vector2(heat, 0.01), Vector3.ZERO, 0.3)
 		var shoots: Array = arm["shoots"]
+		var tip_heat := PackedFloat32Array()
+		tip_heat.resize(shoots.size())
 		for j in range(shoots.size()):
 			var shoot: Dictionary = shoots[j]
-			if age <= float(shoot["start"]):
+			if shoot.has("blocked") or age <= float(shoot["start"]):
 				continue
 			var bough: PackedVector3Array = shoot["path"]
 			var parent: int = shoot["parent"]
-			if parent >= 0:
-				var before: Dictionary = shoots[parent]
-				if int(before.get("next", -1)) == j or age < float(before["start"]) + float(before["span"]):
-					continue
-			elif k < float(path.find(bough[0])) / float(path.size() - 1):
+			var attachment: float = float(path.find(bough[0])) / 18.0
+			if parent < 0 and k < attachment:
 				continue
-			var axis: Dictionary = _coral_axis(shoots, shoot, age)
-			var shown: PackedVector3Array = axis["path"]
+			var amount := smoothstep(float(shoot["start"]), float(shoot["start"]) + float(shoot["span"]), age)
+			var shown := _coral_path(bough, amount)
 			if shown.size() < 2:
 				continue
-			var tip_radius: float = axis["tip_radius"]
-			_emit_tube(st, shown, axis["foot_radius"], tip_radius, Vector3.UP, wood, stage,
-				arm["grain"], bark, Vector3.ZERO, 0.35 if parent >= 0 else 0.64, true)
+			var radius: float = float(shoot["radius"]) * lerpf(0.74, 1.0, amount)
+			var drawn_tip: float = radius * CORAL_SHOOT_TAPER
+			var heat: float = lerpf(base_heat, end_heat, attachment) if parent < 0 else tip_heat[parent]
+			var peak := lerpf(heat, 1.0, 0.47 * amount)
+			tip_heat[j] = peak
+			var at_fork := parent >= 0 or shoot.has("terminal")
+			var join_axis: Vector3 = shoots[parent]["way"] if parent >= 0 else (path[-1] - path[-2]).normalized()
+			var join_r: float = float(shoots[parent]["radius"]) * CORAL_SHOOT_TAPER if parent >= 0 else tip_radius
+			if parent < 0 and not shoot.has("terminal"):
+				var joint := path.find(bough[0])
+				join_axis = (path[joint + 1] - path[joint - 1]).normalized()
+				join_r = weight * lerpf(1.0, arm["taper"], attachment)
+			_emit_tube(st, shown, radius, drawn_tip, Vector3.UP, wood, stage,
+				arm["grain"], Vector2(heat, peak), Vector3.ZERO, 0.96 if at_fork else 1.30, true, 0.68, join_axis, join_r, at_fork)
 	return have
 
 
-const CORAL_FLOWER := {"petal_wide": 1.95, "petal_open": 38.0, "petal_open_far": 78.0,
-	"petal_dip": 18.0, "petal_curl": 0.65, "petal_flare": 9.0, "petal_hug": 0.48,
-	"petal_across": 8, "petal_bow": 0.42, "petal_wave": 0.065, "petal_jitter": 7.0, "petal_rank": 0.08}
 const CORAL_AFTER: float = 0.21
 const CORAL_BUD := {"bud_wide": 0.46, "bud_long": 1.27, "bud_split_from": 0.01,
 	"bud_split_to": 0.64, "bud_sides": 9, "bud_rings": 6, "speck_bud": 7, "coral_skin": true}
@@ -14832,26 +15361,82 @@ func _coral_bud_start(order: float) -> float:
 	return 4.0 / STAGES + 0.085 * order
 
 
+func _coral_cup(st: SurfaceTool, seat: Vector3, salt: int) -> void:
+	const ROWS := 8
+	const COLS_PETAL := 22
+	var stride := COLS_PETAL + 1
+	var open := _mix01(salt + 154) > 0.5
+	st.set_uv2(Vector2(-1.0, -2.0))
+	for petal in range(6):
+		var seed_i := salt * 187 + petal * 61
+		var inner := petal % 2 == 1
+		var phase := TAU * _mix01(seed_i + 37)
+		var heading := petal * TAU / 6.0 + 0.06 * sin(phase)
+		var reach := (1.04 if inner else 1.19) * (1.0 if open else 0.91) + 0.064 * cos(phase)
+		var height := (0.89 if inner else 0.70) + (0.0 if open else 0.17) + 0.12 * sin(phase)
+		var pts := PackedVector3Array()
+		var norms := PackedVector3Array()
+		var uvs := PackedVector2Array()
+		for j in range(ROWS + 1):
+			var t := float(j) / ROWS
+			for i in range(stride):
+				var side := sin(1.33 * (2.0 * i / COLS_PETAL - 1.0)) / sin(1.33)
+				var u := 0.5 * (side + 1.0)
+				var corner := 1.0 - sqrt(maxf(0.0, 1.0 - side * side))
+				var folds := sin(21.0 * u + phase + t * 1.4) + 0.45 * sin(43.0 * u - phase - t)
+				var v := t * (1.0 - 0.205 * corner + 0.018 * folds + 0.038 * sin(phase + u * 9.0))
+				var rim := smoothstep(0.58, 1.0, t)
+				v += rim * (0.008 * sin(u * 57.0 + phase) - 0.073 * corner - 0.006 * folds)
+				var width := 0.73 + 0.16 * sin(PI * t) - 0.095 * t - 0.045 * t * lerpf(corner, side * side, rim)
+				var angle := heading + side * width + 0.062 * sin(phase + t * 3.2)
+				var radial := Vector3(cos(angle), 0.0, sin(angle))
+				var radius := 0.095 + reach * (v + 0.046 * sin(TAU * v)) + 0.019 * folds * t
+				var h := height * v * v * (2.53 - 1.53 * v)
+				h += (0.057 if inner else -0.035) * smoothstep(0.0, 0.28, t) * (1.0 - t)
+				h += t * (0.071 * side * side + 0.094 * side * cos(phase) - 0.031 * folds)
+				h += 0.094 * sin(8.0 * u + phase) * t * t * t
+				h += t * t * 0.015 * sin(51.0 * u + phase)
+				pts.append(seat + radial * radius + Vector3.UP * h)
+				uvs.append(Vector2(u, t))
+		for edge in [ROWS * stride, ROWS * stride + COLS_PETAL]:
+			var step := 1 if edge == ROWS * stride else -1
+			pts[edge] = pts[edge] * 0.5 + (pts[edge - stride] + pts[edge + step]) * 0.25
+			pts[edge + step] = pts[edge + step] * 0.5 + (pts[edge] + pts[edge + 2 * step]) * 0.25
+		for j in range(ROWS + 1):
+			for i in range(stride):
+				var k := j * stride + i
+				var du := pts[mini(k + 1, j * stride + COLS_PETAL)] - pts[maxi(k - 1, j * stride)]
+				var dv := pts[mini(k + stride, ROWS * stride + i)] - pts[maxi(k - stride, i)]
+				norms.append(du.cross(dv).normalized())
+		st.set_color(Color("298ee5" if inner else "479ff4").srgb_to_linear())
+		_emit_band_grid(st, pts, norms, ROWS + 1, stride, PackedColorArray(), uvs)
+
+
 func _emit_coral_flower(st: SurfaceTool, salt: int) -> void:
 	var way := Vector3.UP
 	var face := Vector3.FORWARD
-	var across := Vector3.LEFT
-	var seat := Vector3.UP * 0.3
-	var flower: Dictionary = {"along": way, "face": face, "wide": across,
-		"at": seat, "salt": salt, "outer_per": 3 + int(_mix01(salt + 154) > 0.5), "outer_flare": 26.0,
-		"long": 1.2, "tint": Color("9edff9"), "shade": 1.0, "base_spot": 0.74, "coral_petal": true}
-	_emit_petals(st, [flower], {"m": 1.0}, CORAL_FLOWER, POPPY_PETAL_COL, POPPY_PETAL_KINDS, 2, 3)
+	var seat := way * 0.045
+	_coral_cup(st, seat, salt)
 	var stage: int = STAGES - 1
-	_emit_twig(st, Vector3.ZERO, seat, 0.12, 0.22, face, Color("a36246"), stage, 8)
-	_emit_globe(st, seat + way * 0.15, way, 0.23, 0.90, Color("b0b871"), face, stage, 8, 4)
-	for pin in range(16):
-		var angle: float = TAU * (float(pin) / 16.0 + _mix01(salt + 89))
-		var out: Vector3 = face * cos(angle) + across * sin(angle)
-		var base: Vector3 = seat + out * 0.17
-		var axis: Vector3 = (way + out * lerpf(0.37, 0.83, _mix01(salt + pin * 31))).normalized()
-		var head: Vector3 = base + axis * lerpf(0.25, 0.41, _mix01(salt + pin * 67))
-		_emit_twig(st, base, head, 0.012, 0.018, out, Color("e4b54e"), stage, 4)
-		_emit_globe(st, head, axis, 0.035, 1.4, Color("ffd751"), out, stage, 5, 2)
+	_emit_globe(st, seat, way, 0.16, 0.38, Color("627140"), face, stage, 8, 4)
+	var crown := seat + way * 0.397
+	_emit_globe(st, seat + way * 0.22, way, 0.155, 1.14, Color("779c4d"), face, stage, 12, 6)
+	for ray in range(10):
+		var angle := TAU * ray / 10.0
+		var out := Vector3(cos(angle), 0.0, sin(angle))
+		var ridge := crown + out * 0.103 - way * 0.026
+		_emit_twig(st, crown, ridge, 0.012, 0.022, face, Color("d7e78e"), stage, 4)
+		_emit_twig(st, ridge, crown + out * 0.162 - way * 0.122,
+			0.022, 0.009, face, Color("bed673"), stage, 4)
+	for pin in range(64):
+		var angle := TAU * (float(pin) + 0.39 * _mix01(salt + pin * 17)) / 64.0
+		var out := Vector3(cos(angle), 0.0, sin(angle))
+		var base := seat + out * 0.131
+		var axis := (way + out * lerpf(0.53, 1.17, _mix01(salt + pin * 59))).normalized()
+		var head := seat + out * ((0.225 if pin % 2 else 0.273) + 0.046 * _mix01(salt + pin * 31))
+		head += way * lerpf(0.24, 0.33, _mix01(salt + pin * 67))
+		_emit_twig(st, base, head, 0.011, 0.012, out, Color("d4c598"), stage, 3)
+		_emit_globe(st, head, axis, 0.023, 2.32, Color("f7b41e" if pin % 2 else "ffdd47"), out, stage, 4, 3)
 
 
 func _emit_tuft(st: SurfaceTool, p: Dictionary, slice_i: int = 0,

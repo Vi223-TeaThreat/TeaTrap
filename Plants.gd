@@ -1577,7 +1577,7 @@ const ITEMS := {
 		"flat_at": 0.7,
 		"part_weight": 80.0,
 		"show_steps": 54,
-		"height_from_poppy": 1.4,
+		"rhizome_length": 2.206827504,
 		"wilt_radius": 1.0,
 	},
 	# МАХ — ГИБРИД МХА И МАКА (её слово 16.10.2026: «кочки, состоящие из объёмных

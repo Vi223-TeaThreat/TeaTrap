@@ -251,6 +251,14 @@ func _ready() -> void:
 	# ПРОБА, А НЕ ПЕРЕЕЗД. Читаем ДО подгонки панели: та считает своё место от
 	# размера кадра, а кадр мы сейчас и меняем.
 	_try_pixel_frame()
+	_mobile_preview = "--mobile-preview" in OS.get_cmdline_user_args()
+	if _mobile_preview:
+		var window := get_window()
+		window.content_scale_size = Vector2i(1179, 1989)
+		window.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+		window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
+		window.size = Vector2i(393, 663)
+		Input.emulate_touch_from_mouse = true
 
 	# Первая прикидка — от плотности экрана. Подсказка строится по ней и такой
 	# и останется; панель потом ещё ужмётся, если перебрала долю экрана.
@@ -290,7 +298,7 @@ func _ready() -> void:
 	# уходит на другой мир — сад в ней падает вдвое, а причину ищешь в правках.
 	# Все записанные числа сняты на эталонном зерне, стенды обязаны идти по нему.
 	var bench: bool = false
-	for key in ["--selftest", "--shot", "--liashot", "--vinebench", "--growbench",
+	for key in ["--selftest", "--shot", "--limakhpreview", "--liashot", "--vinebench", "--growbench",
 			"--meetbench", "--rockbench", "--scenebench", "--showbench",
 			"--dabbench", "--poppybench", "--printbench", "--towerbench", "--liftcheck",
 			"--weatherbench", "--storybench", "--uicheck", "--statebench", "--audit",
@@ -366,6 +374,9 @@ func _ready() -> void:
 	if "--selftest" in args:
 		await _fill_world()
 		_selftest()
+	elif "--limakhpreview" in args:
+		await _fill_world()
+		_limakh_preview(args)
 	elif "--liashot" in args:
 		await _fill_world()
 		_lia_shot(args)
@@ -2162,7 +2173,7 @@ const UI_FONT_SMALL: int = 11
 # ПАНЕЛЬ НА СТЕКЛЕ ВДВОЕ КРУПНЕЕ. Палец толще курсора: строка в одиннадцать
 # пунктов пальцем не выбирается — промахи идут один за другим. На мыши всё
 # остаётся как было: там мелкий плотный список выверен и менять его незачем.
-var ui_scale: int = 1
+var ui_scale: float = 1.0
 
 # ВО СКОЛЬКО РАЗ ПАНЕЛЬ КРУПНЕЕ НА СТЕКЛЕ, считая от плотности экрана.
 #
@@ -2172,28 +2183,28 @@ var ui_scale: int = 1
 # мельче. Берём плотность и умножаем на два — палец толще курсора, и вдвое
 # крупнее мышиной вёрстки это как раз его размер.
 const TOUCH_GAIN: float = 2.0      # во сколько раз крупнее мышиного при той же плотности
+const TOUCH_UI_SIZE: float = 2.0 / 3.0
 
 
 var _ui_check_touch: bool = false
 var _ui_check_density: float = 2.0
+var _mobile_preview: bool = false
 
 
-func _screen_ui_scale() -> int:
-	if _stack_touch_panels():
+func ui_px(size: float) -> int:
+	return roundi(size * ui_scale)
+
+
+func _screen_ui_scale() -> float:
+	if _portrait_touch_ui():
 		var screen := get_viewport().get_visible_rect().size
 		var touch_density := _ui_check_density if _ui_check_touch else _screen_density()
 		return maxi(1, mini(ceili(touch_density * 1.5),
-			mini(floori((screen.x - 24.0) / 210.0), floori(screen.y / 440.0))))
+			mini(floori((screen.x - 24.0) / 210.0), floori(screen.y / 440.0)))) * TOUCH_UI_SIZE
 	if _ui_check_touch:
-		return 4
-	var density: float = DisplayServer.screen_get_scale()
-	if density <= 0.0:
-		# Не всякая платформа умеет отдавать плотность напрямую — тогда считаем
-		# её из числа точек на дюйм, где 96 на дюйм это обычный экран.
-		var dpi: int = DisplayServer.screen_get_dpi()
-		density = float(dpi) / 96.0 if dpi > 0 else 1.0
-	if DisplayServer.is_touchscreen_available():
-		return clampi(int(round(density * TOUCH_GAIN)), 2, 6)
+		return 4.0
+	if _touch_ui():
+		return clampi(roundi(_screen_density() * TOUCH_GAIN), 2, 6)
 	# НА МЫШИ РАЗМЕР МЕНЮ РЕШАЕТ ДОЛЯ ОКНА, А НЕ ПЛОТНОСТЬ. Жёсткая база тут
 	# не живёт: под маленькое окно её просили поднять, под растянутое — она же
 	# оказывалась «слишком крупной» (два решения пользователя 2026-08-31 за
@@ -2207,10 +2218,10 @@ func _screen_ui_scale() -> int:
 # (плотный экран), а тач-повадки — двойное нажатие посадки, кнопки отмены и
 # наклона — только там, где есть стекло.
 func _touch_ui() -> bool:
-	return _ui_check_touch or DisplayServer.is_touchscreen_available()
+	return _ui_check_touch or _mobile_preview or DisplayServer.is_touchscreen_available()
 
 
-func _stack_touch_panels() -> bool:
+func _portrait_touch_ui() -> bool:
 	var screen := get_viewport().get_visible_rect().size
 	return _touch_ui() and screen.x < screen.y
 
@@ -2232,6 +2243,8 @@ const MENU_SHARE: float = 1.0 / 7.0
 const MENU_SHARE_DENSE: float = 1.0 / 21.0
 
 func _screen_density() -> float:
+	if _mobile_preview:
+		return 3.0
 	var density: float = DisplayServer.screen_get_scale()
 	if density <= 0.0:
 		var dpi: int = DisplayServer.screen_get_dpi()
@@ -2273,7 +2286,7 @@ var _fit_gen: int = 0
 func _fit_menu() -> void:
 	_fit_gen += 1
 	var gen: int = _fit_gen
-	if _stack_touch_panels():
+	if _portrait_touch_ui():
 		_menu_probe = false
 		_setup_hint()
 		_clear_toolbar()
@@ -2308,11 +2321,13 @@ func _fit_menu() -> void:
 			break
 		# Площадь растёт как квадрат множителя, поэтому нужную долю берём
 		# корнем. Округляем ВНИЗ: лучше чуть мельче доли, чем чуть крупнее.
-		var want: int = int(floor(float(ui_scale) * sqrt(budget / taken)))
-		ui_scale = clampi(want, 1, ui_scale - 1)
+		var want := floorf(ui_scale * sqrt(budget / taken))
+		ui_scale = clampf(want, 1.0, ui_scale - 1.0)
 		_clear_toolbar()
 		_setup_toolbar()
 	_menu_probe = false
+	if _touch_ui():
+		ui_scale *= TOUCH_UI_SIZE
 	_setup_hint()
 	_clear_toolbar()
 	_setup_toolbar()
@@ -2364,45 +2379,49 @@ func _clear_toolbar() -> void:
 # Просвет между переключателями. На мыши его нет — там они читаются как одна
 # строка; на стекле подложки без просвета слиплись бы в сплошную плашку.
 func _chip_gap() -> int:
-	return 4 * ui_scale if _touch_ui() else 0
+	return ui_px(4) if _touch_ui() else 0
 
 
 func _chip_row() -> Container:
-	if not _stack_touch_panels():
+	if not _portrait_touch_ui():
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", _chip_gap())
 		return row
 	var flow := HFlowContainer.new()
 	flow.add_theme_constant_override("h_separation", _chip_gap())
 	flow.add_theme_constant_override("v_separation", _chip_gap())
-	flow.custom_minimum_size.x = minf(270.0 * ui_scale,
-		get_viewport().get_visible_rect().size.x - 24.0 - 2.0 * _glass_inset())
+	flow.custom_minimum_size.x = maxf(0.0,
+		get_viewport().get_visible_rect().size.x * 0.24 - 2.0 * _glass_inset(true))
 	return flow
 
 
 const GLASS_INSET := 17
 
 
-func _glass_inset() -> int:
-	return (8 if _stack_touch_panels() else GLASS_INSET) * ui_scale
+func _glass_inset(compact_sides: bool = false) -> int:
+	if not _portrait_touch_ui():
+		return ui_px(GLASS_INSET)
+	return ui_px(5 if compact_sides else 8)
 
 
-func _glass_box() -> StyleBoxFlat:
+func _glass_box(compact_sides: bool = false) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
 	box.bg_color = Color.TRANSPARENT
-	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+	for side in [SIDE_TOP, SIDE_BOTTOM]:
 		box.set_content_margin(side, _glass_inset())
+	for side in [SIDE_LEFT, SIDE_RIGHT]:
+		box.set_content_margin(side, _glass_inset(compact_sides))
 	return box
 
 
 func _portrait_scroll(parent: VBoxContainer, body: VBoxContainer, height_share: float) -> void:
-	if not _stack_touch_panels():
+	if not _portrait_touch_ui():
 		parent.add_child(body)
 		return
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
-	scroll.scroll_deadzone = 4 * ui_scale
+	scroll.scroll_deadzone = ui_px(4)
 	parent.add_child(scroll)
 	scroll.add_child(body)
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2413,7 +2432,7 @@ func _portrait_scroll(parent: VBoxContainer, body: VBoxContainer, height_share: 
 		scroll.custom_minimum_size = minimum
 	body.minimum_size_changed.connect(fit)
 	body.visibility_changed.connect(fit)
-	fit.call_deferred()
+	fit.call()
 
 
 # Кнопка списка: плоская, без рамки фокуса, с мелким шрифтом и тесными полями.
@@ -2422,14 +2441,14 @@ func _portrait_scroll(parent: VBoxContainer, body: VBoxContainer, height_share: 
 # получают подложку: у слов «класть» и «снять», набранных просто текстом, нет
 # ничего, что говорило бы «сюда можно ткнуть». В списке пород подложки НЕ
 # ставим — там строки идут подряд, и десяток плашек читался бы рябью.
-func _list_button(size: int = -1, chip: bool = false) -> Button:
+func _list_button(size: int = -1, chip: bool = false, chip_padding_x: int = 6) -> Button:
 	var b := Button.new()
-	if _stack_touch_panels():
+	if _portrait_touch_ui():
 		b.mouse_filter = Control.MOUSE_FILTER_PASS
 	b.flat = true
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b.focus_mode = Control.FOCUS_NONE
-	b.add_theme_font_size_override("font_size", (UI_FONT if size < 0 else size) * ui_scale)
+	b.add_theme_font_size_override("font_size", ui_px(UI_FONT if size < 0 else size))
 	b.add_theme_constant_override("h_separation", 0)
 	# Поля у кнопки по умолчанию щедрые — из них и набегает высота списка.
 	# Подменяем их пустой рамкой с узкими полями, иначе шрифт мельче, а строки
@@ -2443,14 +2462,14 @@ func _list_button(size: int = -1, chip: bool = false) -> Button:
 		b.add_theme_stylebox_override(state, tight)
 	if chip:
 		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_style_chip(b)
+		_style_chip(b, chip_padding_x)
 	return b
 
 
 var _glass_material: ShaderMaterial
 
 
-func _style_chip(button: Button) -> void:
+func _style_chip(button: Button, padding_x: int = 6) -> void:
 	button.flat = false
 	for state in ["normal", "hover", "pressed", "disabled"]:
 		var box := StyleBoxFlat.new()
@@ -2459,9 +2478,9 @@ func _style_chip(button: Button) -> void:
 			box.bg_color = Color(0.78, 0.93, 0.83, 0.15)
 		elif state == "pressed":
 			box.bg_color = Color(0.78, 0.93, 0.83, 0.27)
-		box.set_corner_radius_all(7 * ui_scale)
-		box.content_margin_left = 6 * ui_scale
-		box.content_margin_right = 6 * ui_scale
+		box.set_corner_radius_all(ui_px(7))
+		box.content_margin_left = padding_x * ui_scale
+		box.content_margin_right = padding_x * ui_scale
 		box.content_margin_top = 3 * ui_scale
 		box.content_margin_bottom = 3 * ui_scale
 		button.add_theme_stylebox_override(state, box)
@@ -2511,6 +2530,18 @@ var menu_titles: Dictionary = {}      # ключ меню -> подпись ря
 # подсказка — буквой «i».
 const MENU_ICON: Dictionary = {"tools": "bars", "time": "clock", "hint": "info",
 	"story": "flag"}
+const ICON_ROWS := {
+	"undo": ["..........", "...####...", ".##....#..", "##......#.",
+		"#####...#.", "........#.", "........#.", "...#...#..", "....###...", ".........."],
+	"tilt_up": ["..........", "..........", "....##....", "...####...",
+		"..##..##..", ".##....##.", "....##....", "....##....", "....##....", ".........."],
+	"tilt_down": ["..........", "....##....", "....##....", "....##....",
+		".##....##.", "..##..##..", "...####...", "....##....", "..........", ".........."],
+	"levels_right": ["..........", "..........", "...##.....", "...###....",
+		"...####...", "...####...", "...###....", "...##.....", "..........", ".........."],
+	"levels_down": ["..........", "..........", "..........", "..######..",
+		"..######..", "...####...", "....##....", "..........", "..........", ".........."],
+}
 
 
 # Значок рисуем по клеточкам условной сетки 10×10, а клетку берём в `px`
@@ -2542,6 +2573,12 @@ func _icon_texture(kind: String, px: int) -> ImageTexture:
 	elif kind == "flag":
 		img.fill_rect(Rect2i(2 * unit, unit, unit, 8 * unit), ink)
 		img.fill_rect(Rect2i(3 * unit, unit, 5 * unit, 4 * unit), ink)
+	elif ICON_ROWS.has(kind):
+		var rows: Array = ICON_ROWS[kind]
+		for y in range(rows.size()):
+			for x in range(rows[y].length()):
+				if rows[y][x] == "#":
+					img.fill_rect(Rect2i(x * unit, y * unit, unit, unit), ink)
 	else:
 		# «Свернуть» — одна полоска поперёк: меню схлопнется в неё саму.
 		img.fill_rect(Rect2i(unit, 4 * unit, side - 2 * unit, 2 * unit), ink)
@@ -2555,7 +2592,7 @@ func _icon_button(key: String) -> Button:
 	b.tooltip_text = "Свернуть меню до значка" if bool(menu_open.get(key, true)) \
 		else "Развернуть меню"
 	b.icon = _icon_texture("fold" if bool(menu_open.get(key, true))
-		else String(MENU_ICON.get(key, "bars")), ui_scale)
+		else String(MENU_ICON.get(key, "bars")), ui_px(1))
 	var tight := StyleBoxEmpty.new()
 	tight.content_margin_left = 3 * ui_scale
 	tight.content_margin_right = 3 * ui_scale
@@ -2565,7 +2602,8 @@ func _icon_button(key: String) -> Button:
 		b.add_theme_stylebox_override(state, tight)
 	# На стекле у значка должна быть подложка: сам по себе он слишком мелок,
 	# чтобы по нему целиться пальцем, и не выглядит нажимаемым.
-	_style_chip(b)
+	var padding_x := 3 if key == "tools" and _portrait_touch_ui() else 6
+	_style_chip(b, padding_x)
 	b.pressed.connect(_toggle_menu.bind(key))
 	menu_folds[key] = b
 	return b
@@ -2586,7 +2624,7 @@ func _toggle_menu(key: String) -> void:
 	var fold = menu_folds.get(key)
 	if fold is Button:
 		fold.icon = _icon_texture("fold" if open
-			else String(MENU_ICON.get(key, "bars")), ui_scale)
+			else String(MENU_ICON.get(key, "bars")), ui_px(1))
 		fold.tooltip_text = "Свернуть меню до значка" if open else "Развернуть меню"
 
 
@@ -2600,7 +2638,7 @@ func _setup_toolbar() -> void:
 
 	var panel := PanelContainer.new()
 	toolbar_panel = panel
-	panel.add_theme_stylebox_override("panel", _glass_box())
+	panel.add_theme_stylebox_override("panel", _glass_box(true))
 	_glass_panel(panel)
 	var dock := VBoxContainer.new()
 	dock.anchor_bottom = 1.0
@@ -2618,7 +2656,7 @@ func _setup_toolbar() -> void:
 
 	var fold_row := HBoxContainer.new()
 	fold_row.alignment = BoxContainer.ALIGNMENT_END
-	fold_row.add_theme_constant_override("separation", 4 * ui_scale)
+	fold_row.add_theme_constant_override("separation", ui_px(2 if _portrait_touch_ui() else 4))
 	column.add_child(fold_row)
 	fold_row.add_child(_icon_button("tools"))
 
@@ -2631,7 +2669,7 @@ func _setup_toolbar() -> void:
 	column = fold_body
 
 	var sections := VBoxContainer.new()
-	sections.add_theme_constant_override("separation", 6 * ui_scale)
+	sections.add_theme_constant_override("separation", ui_px(6))
 	column.add_child(sections)
 	for group in PlantsData.GROUPS:
 		var g: int = group["key"]
@@ -2709,7 +2747,7 @@ func _setup_toolbar() -> void:
 	var mode_title := Label.new()
 	mode_title.text = "режим "
 	mode_title.modulate = Color(1, 1, 1, 0.5)
-	mode_title.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
+	mode_title.add_theme_font_size_override("font_size", ui_px(UI_FONT_SMALL))
 	mode_row.add_child(mode_title)
 	for mode in MODES:
 		var button := _list_button(UI_FONT_SMALL, true)
@@ -2729,13 +2767,9 @@ func _setup_toolbar() -> void:
 	_align_roll_faces([brush_roll, erase_roll, grow_roll, blur_roll])
 
 	_setup_time_panel(layer)
-	if _stack_touch_panels():
-		var clock := time_panel
-		clock.resized.connect(func(): dock.offset_bottom = -24.0 - clock.size.y)
-		dock.offset_bottom = -24.0 - clock.size.y
 	story.build_panel(layer)
 	_refresh_toolbar()
-	if not _menu_probe and not _stack_touch_panels():
+	if not _menu_probe and not _portrait_touch_ui():
 		story.refit()
 
 
@@ -2825,41 +2859,44 @@ class RollButton extends HBoxContainer:
 
 
 func _add_roll(parent: VBoxContainer, title: String, faces: Array, select_face: Callable) -> RollButton:
+	var compact := _portrait_touch_ui()
+	var arrow_padding := 3 if compact else 6
 	var roll := RollButton.new()
 	roll.faces = faces
 	roll.select_face = select_face
 	roll.mouse_filter = Control.MOUSE_FILTER_STOP
-	roll.add_theme_constant_override("separation", _chip_gap())
+	roll.add_theme_constant_override("separation", ui_px(2) if compact else _chip_gap())
 	parent.add_child(roll)
 
 	var caption := Label.new()
-	caption.text = title + " "
+	caption.text = title if compact else title + " "
 	caption.modulate = Color(1, 1, 1, 0.5)
-	caption.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
+	caption.add_theme_font_size_override("font_size", ui_px(UI_FONT_SMALL))
 	caption.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	roll.add_child(caption)
 
-	roll.previous = _list_button(UI_FONT_SMALL, true)
+	roll.previous = _list_button(UI_FONT_SMALL, true, arrow_padding)
 	roll.previous.text = "<"
 	roll.previous.tooltip_text = "Предыдущий вариант"
-	roll.previous.custom_minimum_size.x = 24 * ui_scale
+	roll.previous.custom_minimum_size.x = ui_px(14 if compact else 24)
 	roll.previous.pressed.connect(roll.turn.bind(-1))
 	roll.add_child(roll.previous)
 
 	roll.face = Label.new()
 	roll.face.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	roll.face.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
+	roll.face.add_theme_font_size_override("font_size", ui_px(UI_FONT_SMALL))
 	roll.add_child(roll.face)
 	var font := roll.face.get_theme_font("font")
 	var font_size := roll.face.get_theme_font_size("font_size")
 	for option in faces:
 		var width := font.get_string_size(option["label"], HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-		roll.face.custom_minimum_size.x = maxf(roll.face.custom_minimum_size.x, ceilf(width) + 8 * ui_scale)
+		roll.face.custom_minimum_size.x = maxf(roll.face.custom_minimum_size.x,
+			ceilf(width) + ui_px(2 if compact else 8))
 
-	roll.next = _list_button(UI_FONT_SMALL, true)
+	roll.next = _list_button(UI_FONT_SMALL, true, arrow_padding)
 	roll.next.text = ">"
 	roll.next.tooltip_text = "Следующий вариант"
-	roll.next.custom_minimum_size.x = 24 * ui_scale
+	roll.next.custom_minimum_size.x = ui_px(14 if compact else 24)
 	roll.next.pressed.connect(roll.turn.bind(1))
 	roll.add_child(roll.next)
 	return roll
@@ -2880,9 +2917,10 @@ func _align_roll_faces(rolls: Array) -> void:
 
 # Время — своя панель у правого края, на той же высоте, что и список слева.
 func _setup_time_panel(layer: CanvasLayer) -> void:
+	var compact := _portrait_touch_ui()
 	var panel := PanelContainer.new()
 	time_panel = panel
-	panel.add_theme_stylebox_override("panel", _glass_box())
+	panel.add_theme_stylebox_override("panel", _glass_box(true))
 	_glass_panel(panel)
 	panel.anchor_left = 1.0
 	panel.anchor_right = 1.0
@@ -2901,14 +2939,14 @@ func _setup_time_panel(layer: CanvasLayer) -> void:
 	# Значок сворачивания — в одной строке с заголовком, у левого края: панель
 	# прижата к правому нижнему углу, и свёрнутая садится на место значка.
 	var head_row := HBoxContainer.new()
-	head_row.add_theme_constant_override("separation", 4 * ui_scale)
+	head_row.add_theme_constant_override("separation", ui_px(4))
 	column.add_child(head_row)
 	head_row.add_child(_icon_button("time"))
 
 	var title := Label.new()
 	title.text = "Время"
 	title.modulate = Color(1, 1, 1, 0.5)
-	title.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
+	title.add_theme_font_size_override("font_size", ui_px(UI_FONT_SMALL))
 	title.visible = bool(menu_open.get("time", true))
 	head_row.add_child(title)
 	menu_titles["time"] = title
@@ -2934,7 +2972,7 @@ func _setup_time_panel(layer: CanvasLayer) -> void:
 	var day_title := Label.new()
 	day_title.text = "час "
 	day_title.modulate = Color(1, 1, 1, 0.5)
-	day_title.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
+	day_title.add_theme_font_size_override("font_size", ui_px(UI_FONT_SMALL))
 	day_row.add_child(day_title)
 	hour_slider = HSlider.new()
 	hour_slider.min_value = 0.0
@@ -2943,14 +2981,16 @@ func _setup_time_panel(layer: CanvasLayer) -> void:
 	hour_slider.max_value = 23.75
 	hour_slider.step = 0.25
 	hour_slider.value = weather.hour
-	hour_slider.custom_minimum_size = Vector2(110 * ui_scale, 0)
+	hour_slider.custom_minimum_size.x = ui_px(72 if compact else 110)
+	if compact:
+		hour_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hour_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	hour_slider.focus_mode = Control.FOCUS_NONE
 	hour_slider.value_changed.connect(_set_hour)
 	day_row.add_child(hour_slider)
 	hour_label = Label.new()
 	hour_label.text = _hour_text(weather.hour)
-	hour_label.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
+	hour_label.add_theme_font_size_override("font_size", ui_px(UI_FONT_SMALL))
 	day_row.add_child(hour_label)
 
 	# С ПАЛЬЦА НЕТ НИ ОТМЕНЫ, НИ НАКЛОНА: Ctrl+Z на стекле не нажать, а тангаж
@@ -2961,18 +3001,25 @@ func _setup_time_panel(layer: CanvasLayer) -> void:
 		var extra := HBoxContainer.new()
 		extra.add_theme_constant_override("separation", _chip_gap())
 		column.add_child(extra)
-		var ub := _list_button(-1, true)
-		ub.text = " ⟲ отмена "
+		var ub := _list_button(-1, true, 4 if compact else 6)
+		ub.text = "отмена" if compact else " отмена "
+		if compact:
+			ub.add_theme_constant_override("h_separation", ui_px(2))
+		ub.icon = _icon_texture("undo", ui_px(1))
 		ub.pressed.connect(_undo)
 		extra.add_child(ub)
 		var tilt_up := _list_button(-1, true)
-		tilt_up.text = " ⤒ "
+		tilt_up.name = "TiltUp"
+		tilt_up.icon = _icon_texture("tilt_up", ui_px(1))
+		tilt_up.custom_minimum_size.x = ui_px(32)
 		tilt_up.tooltip_text = "Взгляд ниже к земле"
 		tilt_up.pressed.connect(func():
 			target_pitch = clampf(target_pitch + 15.0, PITCH_LOW, PITCH_HIGH))
 		extra.add_child(tilt_up)
 		var tilt_down := _list_button(-1, true)
-		tilt_down.text = " ⤓ "
+		tilt_down.name = "TiltDown"
+		tilt_down.icon = _icon_texture("tilt_down", ui_px(1))
+		tilt_down.custom_minimum_size.x = ui_px(32)
 		tilt_down.tooltip_text = "Взгляд круче сверху"
 		tilt_down.pressed.connect(func():
 			target_pitch = clampf(target_pitch - 15.0, PITCH_LOW, PITCH_HIGH))
@@ -3178,7 +3225,7 @@ func _setup_hint() -> void:
 	# РАЗМЕР ЗАДАЁМ ЯВНО: этот значок лежит прямо на слое, а не в контейнере, и
 	# без этого остался бы нулевым — то есть невидимым и ненажимаемым.
 	fold.reset_size()
-	var shift: int = ceili(fold.size.x) + 4 * ui_scale     # ширина значка с полями
+	var shift: int = ceili(fold.size.x) + ui_px(4)     # ширина значка с полями
 	var label := Label.new()
 	label.visible = open_hint
 	# На стекле подсказка ДРУГАЯ, а не та же вдвое крупнее: четыре мышиные
@@ -3186,19 +3233,19 @@ func _setup_hint() -> void:
 	# колеса, ни боковых кнопок на телефоне нет.
 	if _touch_ui():
 		label.text = "Палец ведёт кисть · растения — двойным нажатием\nДва пальца двигают вид · что класть — в панели слева"
-		if _stack_touch_panels():
+		if _portrait_touch_ui():
 			label.text = "Палец ведёт кисть\nДвойное касание сажает\nДва пальца двигают вид"
 		# Кегль тоже от плотности: 11 на условный пиксель читается с вытянутой
 		# руки и на редком, и на плотном экране одинаково.
-		label.add_theme_font_size_override("font_size", 11 * ui_scale)
+		label.add_theme_font_size_override("font_size", ui_px(11))
 	else:
 		label.text = "ЛКМ — поставить · Shift + ЛКМ — убрать\nCtrl+Z — отменить · колесо — приблизить\nПКМ — вращать · удерживать колёсико — двигать\nНажать колёсико — фоторежим\nShift + колёсико или PgUp/PgDn — выше и ниже"
 		# КЕГЛЬ ПОДСКАЗКИ — ТОТ ЖЕ, ЧТО У ПАНЕЛИ. Плотность экрана тут не
 		# угадываем (на внешних мониторах она врёт): подсказка пересобирается
 		# после ужатия меню и берёт готовый `ui_scale` — один размер на весь
 		# интерфейс.
-		label.add_theme_font_size_override("font_size", UI_FONT * ui_scale)
-	var hint_px: int = ui_scale
+		label.add_theme_font_size_override("font_size", ui_px(UI_FONT))
+	var hint_px := ui_scale
 	label.position = Vector2(16 * hint_px + shift, 16 * hint_px)
 	label.add_theme_color_override("font_color", Color.WHITE)
 	label.add_theme_color_override("font_outline_color", Color.BLACK)
@@ -3215,9 +3262,9 @@ func _setup_hint() -> void:
 	# ответ на «почему остров ещё не весь». Когда подсказка свёрнута, она
 	# поднимается на её место — рядом со значком.
 	fill_label.position = Vector2(16 * hint_px + shift,
-		hint_bottom if open_hint else 16 * hint_px)
+		float(hint_bottom) if open_hint else 16 * hint_px)
 	fill_label.add_theme_font_size_override("font_size",
-		11 * ui_scale if _touch_ui() else UI_FONT * ui_scale)
+		ui_px(UI_FONT_SMALL if _touch_ui() else UI_FONT))
 	fill_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.8))
 	fill_label.add_theme_color_override("font_outline_color", Color.BLACK)
 	fill_label.add_theme_constant_override("outline_size", 4)
@@ -3230,7 +3277,7 @@ func _setup_hint() -> void:
 	var build := Label.new()
 	build_label = build
 	build.text = "сборка %d · %s" % [VersionData.NUMBER, VersionData.DATE]
-	build.add_theme_font_size_override("font_size", UI_FONT_SMALL * ui_scale)
+	build.add_theme_font_size_override("font_size", ui_px(UI_FONT_SMALL))
 	build.add_theme_color_override("font_color", Color(1, 1, 1, 0.55))
 	build.add_theme_color_override("font_outline_color", Color.BLACK)
 	build.add_theme_constant_override("outline_size", 4)
@@ -3500,7 +3547,7 @@ func _plant_tap(event: InputEventMouseButton) -> bool:
 	if not event.pressed:
 		return true              # отпускание гасим: проведения тут нет
 	var now: float = float(Time.get_ticks_msec()) / 1000.0
-	var near: bool = event.position.distance_to(_tap_pos) < TAP_NEAR * float(ui_scale)
+	var near: bool = event.position.distance_to(_tap_pos) < TAP_NEAR * ui_scale / TOUCH_UI_SIZE
 	if now - _tap_time < TAP_AGAIN and near:
 		_open_group()            # посадка — одна отмена, как и мазок
 		_apply_at(event.position, false)
@@ -7755,11 +7802,11 @@ func _ui_check(touch: bool) -> void:
 	_ui_check_touch = touch
 	get_viewport().size_changed.disconnect(_on_window_resized)
 	var sizes := [Vector2i(1280, 720), Vector2i(1920, 1080), Vector2i(2560, 1600),
-		Vector2i(720, 1280), Vector2i(1179, 1989)] if touch else [Vector2i(1152, 648), Vector2i(1366, 768),
+		Vector2i(360, 640), Vector2i(720, 1280), Vector2i(1179, 1989)] if touch else [Vector2i(1152, 648), Vector2i(1366, 768),
 		Vector2i(1920, 1080), Vector2i(900, 600), Vector2i(2560, 1440)]
 	print("Проверка ввода: ", "сенсорный экран" if touch else "мышь")
 	for size in sizes:
-		_ui_check_density = 3.0 if size.x == 1179 else 2.0
+		_ui_check_density = 3.0 if size.x == 1179 else (1.0 if size.x == 360 else 2.0)
 		get_window().size = size
 		await get_tree().process_frame
 		var view: Vector2 = get_viewport().get_visible_rect().size
@@ -7772,7 +7819,7 @@ func _ui_check(touch: bool) -> void:
 			menu_open["story"] = mode != "свёрнутый"
 			ui_scale = _screen_ui_scale()
 			await _fit_menu()
-			if mode == "сюжетный" and not _stack_touch_panels():
+			if mode == "сюжетный" and not _portrait_touch_ui():
 				story._talk(["Проверочная реплика в две строки длиной, чтобы окно разговора вышло обычного размера."],
 					[["дальше", story._talk_close]])
 			await get_tree().process_frame
@@ -7785,7 +7832,7 @@ func _ui_check(touch: bool) -> void:
 			shifted += int(panel_before != story.panel_rect())
 			shifted += int(build_before != build_label.get_global_rect())
 			_toggle_menu("hint")
-			if mode == "сюжетный" and not _stack_touch_panels():
+			if mode == "сюжетный" and not _portrait_touch_ui():
 				var talk_before: Rect2 = story.talk_rect()
 				for key in ["tools", "time", "story"]:
 					_toggle_menu(key)
@@ -7797,7 +7844,7 @@ func _ui_check(touch: bool) -> void:
 			var rects: Dictionary = {
 				"подсказка": Rect2(hint_label.position, hint_label.get_combined_minimum_size())
 					if hint_label.visible else Rect2(),
-				"номер сборки": Rect2(Vector2(view.x - 16.0 * ui_scale - build_size.x,
+				"номер сборки": Rect2(Vector2(view.x + build_label.offset_right - build_size.x,
 					build_label.offset_top), build_size),
 				"панель острова": story.panel_rect(),
 				"инструменты": toolbar_panel.get_global_rect(),
@@ -7811,14 +7858,14 @@ func _ui_check(touch: bool) -> void:
 				var levels: VBoxContainer = story_body.get_node("LevelList")
 				var toggle: Button = story_body.get_node("LevelsToggle")
 				var closed_before := not levels.visible
-				var arrow_after := toggle.text == "Уровни ▸"
+				var closed_icon := toggle.icon
 				await _ui_check_scroll_to(toggle)
 				_ui_check_press(toggle)
 				await get_tree().process_frame
 				await get_tree().process_frame
 				var expanded: Rect2 = story.panel_rect()
 				var goal_expanded := goal_hud.get_global_rect()
-				arrow_after = arrow_after and toggle.text == "Уровни ▾"
+				var arrow_after := closed_icon != null and toggle.icon != null and toggle.icon != closed_icon
 				if not is_equal_approx(expanded.end.x, view.x - 12.0):
 					push_error("Раскрытый список уровней сдвинул правый край меню")
 				var count := levels.get_child_count() if levels.is_visible_in_tree() else 0
@@ -7846,7 +7893,7 @@ func _ui_check(touch: bool) -> void:
 				if not goal_ok or not arrow_after:
 					push_error("Цель или стрелка меню не прошли проверку")
 				story._talk_close()
-				if _stack_touch_panels():
+				if _portrait_touch_ui():
 					await get_tree().process_frame
 					await get_tree().process_frame
 					story._talk(["Проверочная реплика в две строки длиной, чтобы окно разговора вышло обычного размера."],
@@ -7854,9 +7901,34 @@ func _ui_check(touch: bool) -> void:
 					await get_tree().process_frame
 					await get_tree().process_frame
 					var talk: Rect2 = story.talk_rect()
+					var tools: Rect2 = rects["инструменты"]
+					var clock: Rect2 = rects["время"]
+					var bottom: float = view.y - 12.0
+					var along_bottom := is_equal_approx(talk.end.y, bottom) \
+						and is_equal_approx(tools.end.y, bottom) and is_equal_approx(clock.end.y, bottom)
+					var centre_clear := minf(talk.position.y, minf(tools.position.y, clock.position.y)) > view.y * 0.5
+					print("Нижний ряд: ", along_bottom, "; центр свободен: ", centre_clear,
+						"; ширина разговора ", talk.size.x)
 					if not Rect2(Vector2.ZERO, view).encloses(talk) \
-							or talk.intersects(rects["инструменты"]) or talk.intersects(rects["время"]):
-						push_error("Разговор на узком экране не уместился над панелями")
+							or tools.end.x > talk.position.x or talk.end.x > clock.position.x \
+							or not along_bottom or not centre_clear:
+						push_error("Три окна не уместились вдоль нижнего края")
+					var menu: Button = menu_folds["story"]
+					var menu_fits := Rect2(Vector2.ZERO, view).encloses(menu.get_global_rect())
+					_ui_check_press(menu)
+					await get_tree().process_frame
+					var menu_closed := not story_body.visible and menu.is_visible_in_tree()
+					_ui_check_press(menu)
+					await get_tree().process_frame
+					await _ui_check_scroll_to(toggle)
+					_ui_check_press(toggle)
+					await get_tree().process_frame
+					var opens_during_talk: bool = menu_fits and menu_closed and levels.is_visible_in_tree() \
+						and story.talk_rect() == talk and not story.panel_rect().intersects(talk)
+					print("Меню и список уровней доступны во время разговора: ", opens_during_talk)
+					if not opens_during_talk:
+						push_error("На узком экране разговор скрывает меню или мешает открыть уровни")
+					_ui_check_press(toggle)
 					story._talk_close()
 			if mode == "свободный":
 				var first: Button = menu_titles["tools"]
@@ -7966,7 +8038,7 @@ func _ui_check(touch: bool) -> void:
 						or reopened_size != expanded_size:
 					push_error("Меню не вернулось к размеру своего содержимого")
 			var names: Array = rects.keys()
-			if _stack_touch_panels():
+			if _portrait_touch_ui():
 				for key in ["инструменты", "время"]:
 					if not Rect2(Vector2.ZERO, view).encloses(rects[key]):
 						push_error("За границей экрана: %s" % key)
@@ -7976,7 +8048,7 @@ func _ui_check(touch: bool) -> void:
 					var b: Rect2 = rects[names[j]]
 					if a.has_area() and b.has_area() and a.intersects(b):
 						crossed.append("%s: %s и %s" % [mode, names[i], names[j]])
-		if _stack_touch_panels() and not crossed.is_empty():
+		if _portrait_touch_ui() and not crossed.is_empty():
 			push_error("Панели перекрылись на узком экране")
 		print("Меню при окне ", int(view.x), "×", int(view.y), ": масштаб — свободный ",
 			scales[0], ", сюжетный ", scales[1], ", со свёрнутым списком ", scales[2],
@@ -11051,6 +11123,147 @@ func _lia_shot(args: PackedStringArray) -> void:
 	print("Кадры ", kind, ": ", views.size(), " снимков в user://, ",
 		("звеньев %d" % plants.vine_stats(kind)["links"]) if stem
 			else ("кочек %d" % _plant_count(kind)))
+	get_tree().quit()
+
+
+func _limakh_preview(args: PackedStringArray) -> void:
+	var spot: Dictionary = grid.calm_surface_near(Vector3.ZERO)
+	if spot.is_empty():
+		push_error("Нет земли для показа лимаха")
+		get_tree().quit(1)
+		return
+	var pid: int = plants._create(spot, "limakh", 1.0, 1.25)
+	if pid < 0:
+		push_error("Не удалось посадить лимах")
+		get_tree().quit(1)
+		return
+	plants.time_scale = 0.0
+	plants.patches[pid]["salt"] = int(_arg_num(args, "--form", 1892733))
+	if "--forms" in args:
+		var sample: Dictionary = plants.patches[pid].duplicate()
+		var failed := 0
+		for i in range(24):
+			var arms: Array = plants._coral_plan(sample, PlantsData.ITEMS["limakh"])
+			if "--joints" in args:
+				for age in [0.35, 0.6, 1.0]:
+					sample["m"] = age
+					var report: Vector2i = plants.coral_joint_check(sample, arms)
+					print("Стыки ", i, " возраст ", age, " проверено ", report.x, " выступает ", report.y)
+					failed += int(report.y > 0 or report.x == 0)
+			var stems := 0
+			var forks := 0
+			var flowers := 0
+			var tips := 0
+			for arm in arms:
+				if arm.has("blocked"):
+					continue
+				stems += 1
+				var ends := 0
+				var parents := {}
+				var shoots: Array = arm["shoots"]
+				for shoot in shoots:
+					if shoot.has("blocked"):
+						continue
+					ends += int(shoot.has("terminal"))
+					flowers += int(shoot.has("flower_pose"))
+					parents[shoot["parent"]] = true
+				for j in range(shoots.size()):
+					if not shoots[j].has("blocked") and not parents.has(j):
+						tips += 1
+				forks += int(ends >= 2)
+			print("Форма ", i, " осей ", stems, " развилок ", forks, " кончиков ", tips, " цветков ", flowers)
+			failed += int(forks != stems or flowers == 0)
+			sample["salt"] += 1
+		get_tree().quit(int(failed > 0))
+		return
+	plants.flush_now()
+	plants.settle_show()
+	var plan: Dictionary = plants._coral_plans[pid]
+	var bounds := AABB(spot["pos"], Vector3.ZERO)
+	for arm in plan["arms"]:
+		for shoot in arm["shoots"]:
+			if shoot.has("flower"):
+				bounds = bounds.expand(shoot["path"][-1])
+	var centre: Vector3 = plan["arms"][0]["path"][8]
+	if not plants.open_coral_at(centre + Vector3.RIGHT, centre - Vector3.RIGHT):
+		push_error("Лимах не открылся")
+		get_tree().quit(1)
+		return
+	plants._coral_unfold(1.3)
+	print("Лимах ", bounds, " венчиков ", plan["flowers"][0].multimesh.instance_count, " огней ", plan["lights"].size())
+	_hide_cursor = true
+	for child in get_children():
+		if child is CanvasLayer:
+			child.visible = false
+	weather.freeze(WeatherScript.SHOT_CLOCK)
+	cur_pivot = bounds.get_center()
+	if "--crown" in args:
+		cur_pivot = plan["arms"][0]["path"][15]
+	target_pivot = cur_pivot
+	cur_zoom = bounds.size.y * (0.72 if "--crown" in args else 1.12)
+	target_zoom = cur_zoom
+	cur_pitch = -12.0
+	target_pitch = cur_pitch
+	var views := [265.0, 25.0, 145.0]
+	var names := ["265", "25", "145"]
+	if "--joint" in args:
+		var widest := 0.0
+		for arm in plan["arms"]:
+			if arm.has("blocked") or arm["parent_arc"] < 0:
+				continue
+			var source: Dictionary = plan["arms"][arm["parent_arc"]]
+			var radius: float = source["thick"] * lerpf(1.0, source["taper"], arm["joint"] / 18.0)
+			if arm["thick"] / radius <= widest:
+				continue
+			widest = arm["thick"] / radius
+			var heading: Vector3 = (arm["path"][3] - arm["path"][0]).normalized()
+			cur_pivot = arm["path"][0] + heading * radius * arm["scale"] * plants.CORAL_RADIUS
+			cur_zoom = radius * arm["scale"] * plants.CORAL_RADIUS * 3.25
+			cur_yaw = rad_to_deg(atan2(heading.x, heading.z))
+		target_zoom = cur_zoom
+		target_pivot = cur_pivot
+		views = [cur_yaw - 72.0, cur_yaw + 72.0, cur_yaw + 25.0]
+		names = ["-joint", "-joint-side", "-joint-low"]
+	if "--flower" in args:
+		var best := -INF
+		for arm in plan["arms"]:
+			for shoot in arm["shoots"]:
+				if not shoot.has("flower_pose") or shoot.has("flower_scale"):
+					continue
+				var pose: Transform3D = shoot["flower_pose"]
+				var score := pose.origin.y + pose.basis.y.y * 0.17
+				if score > best:
+					best = score
+					cur_pivot = pose.origin + pose.basis.y * 0.014
+					cur_yaw = rad_to_deg(atan2(pose.basis.y.x, pose.basis.y.z))
+					cur_pitch = -rad_to_deg(asin(clampf(pose.basis.y.y, -1.0, 1.0)))
+		target_pivot = cur_pivot
+		cur_zoom = 0.145
+		target_zoom = cur_zoom
+		views = [cur_yaw, cur_yaw + 28.0, cur_yaw - 35.0]
+		names = ["-flower", "-flower-side", "-flower-low"]
+	var initial_pitch := cur_pitch
+	for index in range(views.size()):
+		var angle: float = views[index]
+		if "--joint" in args:
+			cur_pitch = [7.0, -18.0, 27.0][index]
+			target_pitch = cur_pitch
+		if "--flower" in args:
+			target_pitch = clampf(initial_pitch + [0.0, 31.0, 51.0][index], -89.0, 0.0)
+			cur_pitch = target_pitch
+		cur_yaw = angle
+		target_yaw = angle
+		_apply_camera()
+		if not "--capture" in args:
+			return
+		for i in range(10):
+			await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var result := get_viewport().get_texture().get_image().save_png("res://.limakh%s.png" % names[index])
+		if result != OK:
+			push_error(error_string(result))
+			get_tree().quit(1)
+			return
 	get_tree().quit()
 
 

@@ -86,10 +86,10 @@ func _init() -> void:
 func _scripts() -> PackedStringArray:
 	var out := PackedStringArray()
 	for name in DirAccess.get_files_at("res://"):
-		if name.ends_with(".gd"):
+		if name.ends_with(".gd") and not name.begins_with("."):
 			out.append(name)
 	for name in DirAccess.get_files_at("res://tools"):
-		if name.ends_with(".gd"):
+		if name.ends_with(".gd") and not name.begins_with("."):
 			out.append("tools/" + name)
 	return out
 

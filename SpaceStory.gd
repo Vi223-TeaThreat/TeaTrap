@@ -333,7 +333,7 @@ func _label(text: String, size: int, alpha: float) -> Label:
 	var label := Label.new()
 	label.text = text
 	label.modulate = Color(1, 1, 1, alpha)
-	label.add_theme_font_size_override("font_size", size * main.ui_scale)
+	label.add_theme_font_size_override("font_size", main.ui_px(size))
 	return label
 
 
@@ -344,7 +344,6 @@ func _menu_button(font_size: int = -1) -> Button:
 
 
 func build_panel(layer: CanvasLayer) -> void:
-	var ui: int = main.ui_scale
 	var open: bool = bool(main.menu_open.get("story", true))
 	var panel := PanelContainer.new()
 	_panel = panel
@@ -355,7 +354,7 @@ func build_panel(layer: CanvasLayer) -> void:
 	row.anchor_right = 1.0
 	row.offset_right = -12
 	row.alignment = BoxContainer.ALIGNMENT_END
-	row.add_theme_constant_override("separation", 12 * ui)
+	row.add_theme_constant_override("separation", main.ui_px(12))
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(row)
 	if active():
@@ -367,12 +366,12 @@ func build_panel(layer: CanvasLayer) -> void:
 	column.add_theme_constant_override("separation", 0)
 	panel.add_child(column)
 	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 4 * ui)
+	head.add_theme_constant_override("separation", main.ui_px(4))
 	column.add_child(head)
 	var menu: Button = main._icon_button("story")
 	menu.text = "Меню"
 	menu.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	menu.add_theme_font_size_override("font_size", (main.UI_FONT + 1) * ui)
+	menu.add_theme_font_size_override("font_size", main.ui_px(main.UI_FONT + 1))
 	head.add_child(menu)
 	var body := VBoxContainer.new()
 	body.visible = open
@@ -380,7 +379,11 @@ func build_panel(layer: CanvasLayer) -> void:
 	main.menu_bodies["story"] = body
 	var levels_button: Button = _menu_button()
 	levels_button.name = "LevelsToggle"
-	levels_button.text = "Уровни ▾" if _levels_open else "Уровни ▸"
+	levels_button.text = "Уровни"
+	levels_button.icon_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	var closed_icon: Texture2D = main._icon_texture("levels_right", main.ui_px(1))
+	var open_icon: Texture2D = main._icon_texture("levels_down", main.ui_px(1))
+	levels_button.icon = open_icon if _levels_open else closed_icon
 	body.add_child(levels_button)
 	var levels := VBoxContainer.new()
 	levels.name = "LevelList"
@@ -390,7 +393,7 @@ func build_panel(layer: CanvasLayer) -> void:
 	levels_button.pressed.connect(func():
 		_levels_open = not _levels_open
 		levels.visible = _levels_open
-		levels_button.text = "Уровни ▾" if _levels_open else "Уровни ▸")
+		levels_button.icon = open_icon if _levels_open else closed_icon)
 	_build_garden_actions(body)
 	if active():
 		_build_island_actions(body)
@@ -467,11 +470,11 @@ func _build_hud(row: HBoxContainer) -> void:
 	_note_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.55))
 	_goal_hud.add_child(_note_label)
 	for label in _goal_hud.get_children():
-		if main._stack_touch_panels():
+		if main._portrait_touch_ui():
 			label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			label.custom_minimum_size.x = main.get_viewport().get_visible_rect().size.x * 0.35
 		label.add_theme_color_override("font_outline_color", Color.BLACK)
-		label.add_theme_constant_override("outline_size", 2 * main.ui_scale)
+		label.add_theme_constant_override("outline_size", main.ui_px(2))
 
 
 func _build_garden_actions(body: VBoxContainer) -> void:
@@ -618,13 +621,14 @@ func _talk(lines: Array, end: Array) -> void:
 
 func _talk_build() -> void:
 	_talk_drop()
-	var ui: int = main.ui_scale
+	var ui: float = main.ui_scale
 	_talk_layer = CanvasLayer.new()
 	_talk_layer.visible = not main.photo_mode
 	_talk_layer.layer = 2
 	main.add_child(_talk_layer)
 	var screen: Vector2 = main.get_viewport().get_visible_rect().size
-	var gap: float = 12.0 * float(ui)
+	var portrait: bool = main._portrait_touch_ui()
+	var gap: float = 12.0 if portrait else 12.0 * ui
 	var left: float = 12.0
 	var right: float = screen.x - 12.0
 	var tools := _open_panel_size(main.toolbar_panel, "tools")
@@ -636,10 +640,9 @@ func _talk_build() -> void:
 	var room: float = right - left - 2.0 * gap
 	var centre: float = screen.x * 0.5
 	var lift: float = 12.0
-	if main._stack_touch_panels():
-		lift += tools.y + clock.y + 24.0
-		if _panel_row != null:
-			_panel_row.hide()
+	if portrait:
+		wide = room
+		centre = (left + right) * 0.5
 	elif room >= minf(wide, 22.0 * float(main.UI_FONT * ui)):
 		wide = minf(wide, room)
 		centre = (left + right) * 0.5
@@ -658,7 +661,7 @@ func _talk_build() -> void:
 	panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_talk_layer.add_child(panel)
 	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 6 * ui)
+	column.add_theme_constant_override("separation", main.ui_px(6))
 	panel.add_child(column)
 	var who := _label(LevelsData.COMPANION, main.UI_FONT_SMALL, 1.0)
 	who.add_theme_color_override("font_color", Color(0.72, 0.92, 0.55))
@@ -669,26 +672,38 @@ func _talk_build() -> void:
 	text.custom_minimum_size.x = text_width
 	column.add_child(text)
 	text.size.x = text_width
-	var text_limit := maxf(48.0, minf(screen.y * 0.42, screen.y - lift - 90.0 * ui))
-	if text.get_minimum_size().y > text_limit:
-		column.remove_child(text)
-		var scroll := ScrollContainer.new()
-		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		scroll.custom_minimum_size = Vector2(text_width, text_limit)
-		column.add_child(scroll)
-		text.custom_minimum_size.x = 0.0
-		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		scroll.add_child(text)
-	var row := HBoxContainer.new()
+	var row: BoxContainer = (VBoxContainer.new() as BoxContainer) if portrait \
+		else (HBoxContainer.new() as BoxContainer)
 	row.alignment = BoxContainer.ALIGNMENT_END
-	row.add_theme_constant_override("separation", 12 * ui)
-	row.add_theme_constant_override("separation", 6 * ui)
+	row.add_theme_constant_override("separation", main.ui_px(6))
 	column.add_child(row)
 	if _talk_page < _talk_lines.size() - 1:
 		row.add_child(_talk_button("дальше", _talk_next))
 	else:
 		for pair in _talk_end:
-			row.add_child(_talk_button(String(pair[0]), pair[1]))
+			var caption := String(pair[0])
+			if portrait:
+				caption = caption.replace("на свободный остров", "на свободный\nостров")
+			row.add_child(_talk_button(caption, pair[1]))
+	var text_limit := maxf(48.0, minf(screen.y * 0.42, screen.y - lift - 90.0 * ui))
+	if portrait:
+		for button in row.get_children():
+			button.size_flags_horizontal = Control.SIZE_SHRINK_END
+		var chrome_height: float = who.get_combined_minimum_size().y + row.get_combined_minimum_size().y \
+			+ 2 * main._glass_inset() + 2 * main.ui_px(6)
+		text_limit = maxf(48.0, screen.y * 0.34 - lift - chrome_height)
+	if text.get_minimum_size().y > text_limit:
+		column.remove_child(text)
+		var scroll := ScrollContainer.new()
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		if portrait:
+			scroll.scroll_deadzone = main.ui_px(4)
+		scroll.custom_minimum_size = Vector2(text_width, text_limit)
+		column.add_child(scroll)
+		column.move_child(scroll, 1)
+		text.custom_minimum_size.x = 0.0
+		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		scroll.add_child(text)
 
 
 func _open_panel_size(panel: PanelContainer, key: String) -> Vector2:
@@ -701,7 +716,7 @@ func _open_panel_size(panel: PanelContainer, key: String) -> Vector2:
 	if title != null:
 		title.show()
 	var open_size := panel.get_combined_minimum_size()
-	if main._stack_touch_panels() and was_open:
+	if main._portrait_touch_ui() and was_open:
 		open_size = open_size.max(panel.size)
 	body.visible = was_open
 	if title != null:
@@ -732,8 +747,6 @@ func _talk_drop() -> void:
 		_talk_layer.queue_free()
 	_talk_layer = null
 	_talk_panel = null
-	if _panel_row != null:
-		_panel_row.show()
 
 
 func talk_rect() -> Rect2:

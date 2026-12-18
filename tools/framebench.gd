@@ -55,7 +55,8 @@ func run(main_ref: Node3D, args: PackedStringArray) -> void:
 		RenderingServer.get_video_adapter_name(), ", отрисовщик ",
 		RenderingServer.get_current_rendering_method())
 	main.plants._rng.seed = 20260904
-	main._seed_moss(int(main._arg_num(args, "--seeds", 6.0)), kind)
+	if "--limakhlights" not in args:
+		main._seed_moss(int(main._arg_num(args, "--seeds", 6.0)), kind)
 	main._flush_chunks()
 	main.plants.flush_now()
 	_look(main._macro_focus, 5.0, -32.0)
@@ -118,6 +119,8 @@ func run(main_ref: Node3D, args: PackedStringArray) -> void:
 	print("Кадр: запас пересборки ", "из простоя видеокарты" if main.plants.spare_on
 		else "прежний, 4 мс на кадр")
 	main.plants.time_scale = 1.0
+	if "--limakhlights" in args:
+		_coral_phases("--coral69" in args)
 	_probe = Probe.new()
 	_probe.process_priority = -1000
 	main.add_child(_probe)
@@ -208,6 +211,8 @@ func _sum_up(title: String) -> void:
 		v.sort()
 		cols.append(v)
 	var frame: Array = cols[0]
+	if not _beds.is_empty():
+		print("LAMP ", title, " ", n, " ", _mid(frame), " ", _at(frame, 0.9), " ", _mid(cols[3]), " ", _mid(cols[1]), " ", _mid(cols[2]), " ", _mid(cols[5]))
 	var over: int = 0
 	var over33: int = 0
 	for f in frame:
@@ -407,3 +412,83 @@ func _wide_view() -> void:
 func _run_time() -> void:
 	_look(main._macro_focus, 5.0, -32.0)
 	main.plants.time_scale = 1.0
+
+
+var _lamps: Array[OmniLight3D] = []
+var _beds: Array = []
+
+
+var _repeat_coral := false
+
+
+func _coral_phases(repeat_coral: bool) -> void:
+	_repeat_coral = repeat_coral
+	var candidates: Array = []
+	for cell in main.solid:
+		var seed_pos: Vector3 = main.grid.seeds[cell]
+		if Vector2(seed_pos.x, seed_pos.z).length() > 5.0 or main._buried(cell):
+			continue
+		var spot: Dictionary = main.grid.calm_surface_near(seed_pos)
+		if not spot.is_empty() and Vector3(spot["nrm"]).y > 0.8:
+			candidates.append(spot)
+	for i in range(6):
+		var angle := TAU * float(i - 1) / 5.0
+		var goal := Vector3(cos(angle), 0.0, sin(angle)) * (0.0 if i == 0 else 2.45)
+		var best := INF
+		var chosen: Dictionary = {}
+		for spot in candidates:
+			var pos: Vector3 = spot["pos"]
+			var score := Vector2(pos.x - goal.x, pos.z - goal.z).length_squared() - pos.y * 0.12
+			if score < best:
+				best = score
+				chosen = spot
+		assert(not chosen.is_empty())
+		if repeat_coral and i == 0:
+			chosen = main.grid.calm_surface_near(Vector3(0.70618, 0.734565, 0.641825))
+		_beds.append(chosen)
+	main._macro_focus = _beds[0]["pos"] + Vector3.UP * 0.45
+	_phases = [["прогрев", 2.0, _garden_size.bind(0)], ["остров", 2.0, Callable()]]
+	for count in [1, 3, 6]:
+		_phases.append(["посадка", 0.0, _garden_size.bind(count)])
+		var views := [7.0]
+		if count == 1:
+			views.append(3.5)
+		if count == 6:
+			views.append(20.0)
+		for distance in views:
+			for lit in [false, true, true, false]:
+				var title := "%d шт., %.1f м, %s" % [count, distance, "свет" if lit else "выкл"]
+				_phases.append([title, 2.0, _lamp_view.bind(distance, lit)])
+
+
+func _garden_size(count: int) -> void:
+	var garden = main.plants
+	garden.time_scale = 0.0
+	for i in range(garden._coral_plans.size(), count):
+		var pid: int = garden._create(_beds[i], "limakh", 1.0, 1.25)
+		assert(pid >= 0)
+		if _repeat_coral:
+			garden.patches[pid]["salt"] = 1892733
+		garden.patches[pid]["coral_bloom"] = 1.0
+		garden.patches[pid]["coral_after"] = 0.0
+	garden.flush_now()
+	garden.settle_show()
+	_lamps.clear()
+	var blooms := 0
+	for plan in garden._coral_plans.values():
+		var lights: Array = plan["lights"]
+		_lamps.append_array(lights)
+		assert(lights.size() <= garden.CORAL_LIGHT_LIMIT)
+		blooms += plan["flowers"][0].multimesh.instance_count
+	print("Сад: ", garden._coral_plans.size(), " лимахов, ", blooms, " венчиков, ", _lamps.size(), " источников")
+	_lamp_view(7.0, false)
+
+
+func _lamp_view(distance: float, lit: bool) -> void:
+	_look(main._macro_focus, distance, -34.0)
+	var active := 0
+	for lamp in _lamps:
+		lamp.visible = lit
+		if lit and main.camera.is_position_in_frustum(lamp.global_position) and main.camera.global_position.distance_to(lamp.global_position) < lamp.distance_fade_begin + lamp.distance_fade_length:
+			active += 1
+	print("В кадре в пределах дальности: ", active)
