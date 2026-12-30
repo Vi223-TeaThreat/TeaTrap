@@ -1309,7 +1309,6 @@ func _paint_leaf_cell(img: Image, ox: int, oy: int, s: int, kind: int,
 			img.set_pixel(ox + x, oy + y, Color(col.r, col.g, col.b, 1.0))
 
 
-
 # ЛЕПЕСТОК — ЗАГЛУШКА, пока он не нарисован от руки.
 #
 # В КЛЕТКЕ ЛЕЖИТ ОДИН ЛЕПЕСТОК, А НЕ ЦВЕТОК ЦЕЛИКОМ (решение пользователя
@@ -2571,7 +2570,6 @@ func _top_of(values: Array, share: float) -> float:
 		sorted.size() - 1)])
 
 
-
 # =============================================================================
 #  МАК: КУСТ ИЗ НЕСКОЛЬКИХ СТЕБЛЕЙ
 # =============================================================================
@@ -3021,16 +3019,6 @@ func _petal_gap(pts: Array, blocks: Array, mine: int, half: float) -> float:
 	return least
 
 
-func _petal_fold(pts: Array, blocks: Array, mine: int, half: float,
-		room: float) -> float:
-	if blocks.is_empty():
-		return 0.0
-	var gap: float = _petal_gap(pts, blocks, mine, half)
-	if gap >= room:
-		return 0.0
-	return clampf(1.0 - gap / maxf(room, 0.0001), 0.0, 1.0)
-
-
 # Точка на ломаной по доле её длины — по вершинам, без промеров: у лепестка их
 # всего четыре, и доля попадает в звено сразу.
 static func _along_line(pts: Array, part: float) -> Vector3:
@@ -3140,13 +3128,15 @@ func poppy_bush_paths(p: Dictionary, def: Dictionary, many: int, base: Vector3,
 				near_out = _poppy_near_stems(out, got, def, pivot, span)
 				near_head = _poppy_near_heads(out, got, pivot, span)
 				near_others = _poppy_near_heads(others, got, pivot, span)
-			var gap: float = minf(_poppy_stem_gap(got, near_out, def),
-				_poppy_head_gap(got, near_head))
+			var gap: float = _poppy_stem_gap(got, near_out, def, best_gap)
+			if gap <= best_gap:
+				continue
+			gap = minf(gap, _poppy_head_gap(got, near_head, best_gap))
 			# И ОТ ЦВЕТКОВ СОСЕДНИХ КУСТОВ (13.09.2026, её выбор «куст видит
 			# соседей»): их уложенные стебли приходят готовыми (`others`), отбор —
 			# у `_poppy_neighbor_stems`.
-			if not others.is_empty():
-				gap = minf(gap, _poppy_head_gap(got, near_others))
+			if gap > best_gap and not near_others.is_empty():
+				gap = minf(gap, _poppy_head_gap(got, near_others, best_gap))
 			if gap > best_gap:
 				best_gap = gap
 				best = got
@@ -3310,7 +3300,7 @@ func _poppy_gap_boxes(his: PackedVector3Array) -> PackedVector3Array:
 
 # ЗАЗОР ДО ЧУЖИХ ВЕНЧИКОВ: мой венчик против уже уложенных стеблей, их венчики
 # против моего стебля, венчик против венчика. Ниже нуля — проткнут или внахлёст.
-func _poppy_head_gap(mine: Dictionary, done: Array) -> float:
+func _poppy_head_gap(mine: Dictionary, done: Array, best: float) -> float:
 	if done.is_empty():
 		return 1.0e9
 	var ball: Dictionary = mine["ball"]
@@ -3341,6 +3331,8 @@ func _poppy_head_gap(mine: Dictionary, done: Array) -> float:
 				var his: PackedVector3Array = other["path"]
 				for k in range(his.size() - 1):
 					least = minf(least, _off_seg(at, his[k], his[k + 1]) - lim)
+					if least <= best:
+						return least
 		# Его венчик против моего венчика и против моего стебля.
 		var his_ball: Dictionary = other.get("ball", {})
 		if his_ball.is_empty():
@@ -3348,6 +3340,8 @@ func _poppy_head_gap(mine: Dictionary, done: Array) -> float:
 		var his_at: Vector3 = his_ball["at"]
 		var his_rim: float = float(his_ball["r"])
 		least = minf(least, at.distance_to(his_at) - rim - his_rim)
+		if least <= best:
+			return least
 		var gx: float = maxf(maxf(my_lo.x - his_at.x, 0.0), his_at.x - my_hi.x)
 		var gy: float = maxf(maxf(my_lo.y - his_at.y, 0.0), his_at.y - my_hi.y)
 		var gz: float = maxf(maxf(my_lo.z - his_at.z, 0.0), his_at.z - my_hi.z)
@@ -3356,6 +3350,8 @@ func _poppy_head_gap(mine: Dictionary, done: Array) -> float:
 		for k in range(my_path.size() - 1):
 			least = minf(least,
 				_off_seg(his_at, my_path[k], my_path[k + 1]) - his_rim - my_r)
+			if least <= best:
+				return least
 	return least
 
 
@@ -3363,7 +3359,7 @@ func _poppy_head_gap(mine: Dictionary, done: Array) -> float:
 # сквозь. Меряем звено о звено, а не точку о точку: сквозь чужую трубку стебель
 # проходит серединой, и проверка по одним узлам пропустила бы ровно тот случай,
 # ради которого пишется (та же грабля, что записана у лозы).
-func _poppy_stem_gap(mine: Dictionary, done: Array, def: Dictionary) -> float:
+func _poppy_stem_gap(mine: Dictionary, done: Array, def: Dictionary, best: float = -INF) -> float:
 	if done.is_empty():
 		return 1.0e9
 	var my_path: PackedVector3Array = mine["path"]
@@ -3403,6 +3399,8 @@ func _poppy_stem_gap(mine: Dictionary, done: Array, def: Dictionary) -> float:
 				var b0: int = POPPY_DODGE_FROM + chunk * GAP_CHUNK
 				for b in range(b0, mini(b0 + GAP_CHUNK, last)):
 					least = minf(least, _off_seg(at, his[b], his[b + 1]) - room)
+					if least <= best:
+						return least
 	return least
 
 
@@ -3497,6 +3495,9 @@ func _poppy_blocks(def: Dictionary, paths: Array,
 		for i in range(seats.size()):
 			span = maxf(span, hub.distance_to(Vector3(seats[i]))
 				+ longs[i] + leaf_long * 0.333)
+		var dirs := PackedVector3Array()
+		if leaves == 0:
+			continue
 		var near: Array = []
 		for b in out:
 			# Свой стебель и своя головка листу не помеха — он на них и сидит. А
@@ -3515,8 +3516,11 @@ func _poppy_blocks(def: Dictionary, paths: Array,
 				seat, side, fore, up, lift, reach, wide, near)
 			var out_dir: Vector3 = (side * cos(a) + fore * sin(a)).normalized()
 			var along: Vector3 = (out_dir * cos(lift) + up * sin(lift)).normalized()
-			out.append({"a": seat, "b": seat + along * reach,
+			var end: Vector3 = seat + along * reach
+			out.append({"a": seat, "b": end,
 				"stem": s, "kind": "лист", "r": wide})
+			dirs.append((end - seat).normalized())
+		plan_of["leaf_dirs"] = dirs
 	return out
 
 
@@ -3574,6 +3578,8 @@ func poppy_leaf_turn(a0: float, seat: Vector3, side: Vector3, fore: Vector3,
 		for b in mine:
 			worst = minf(worst, minf(_off_seg(tip, b["a"], b["b"]),
 				_off_seg(mid, b["a"], b["b"])) - float(b["r"]) - wide)
+			if worst <= best_gap:
+				break
 		if worst > best_gap:
 			best_gap = worst
 			best = a
@@ -3895,10 +3901,7 @@ func _emit_poppy_stem(st: SurfaceTool, p: Dictionary, def: Dictionary,
 	# счёт разошёлся бы с первым: в мех лист лёг бы по жребию, а помехой для
 	# лепестка считался бы отвернувшийся. Пусто — значит, помехи не собирались
 	# вовсе (вид без `petal_room`), и сторона остаётся жребием.
-	var leaf_dirs: Array = []
-	for b in blocks:
-		if int(b["stem"]) == s and String(b.get("kind", "")) == "лист":
-			leaf_dirs.append((Vector3(b["b"]) - Vector3(b["a"])).normalized())
+	var leaf_dirs: PackedVector3Array = plan_of.get("leaf_dirs", PackedVector3Array())
 	var plan: Array = []
 	for i in range(leaves):
 		# Место по стеблю: от самого низа до трети высоты, вразнобой.
@@ -3971,7 +3974,7 @@ func _emit_poppy_stem(st: SurfaceTool, p: Dictionary, def: Dictionary,
 			float(def.get("stalk_thin", 0.0010)) * mgrow))
 		_tri_count("листья", func(t): _emit_boards(t, plan, POPPY_LEAF_COL, p, def["color"],
 			float(def.get("leaf_bow", 0.26)), float(def.get("leaf_sag", 0.30))))
-	var probe_v0: int = _mod_v.size()
+	var probe_v0: int = _mod_indices.size()
 
 	# =========================================================================
 	#  ГОЛОВКА
@@ -4053,10 +4056,10 @@ func _emit_poppy_stem(st: SurfaceTool, p: Dictionary, def: Dictionary,
 		if tri_probe_on:
 			@warning_ignore("integer_division")
 			_tri_count("заготовки цветка (тычинки, сердцевина)", Callable(),
-				(_mod_v.size() - probe_v0) / 3)
+				(_mod_indices.size() - probe_v0) / 3)
 			var keep: Array = [_mod_v.size(), _mod_n.size(), _mod_col.size(),
 				_mod_uv2.size(), _mod_runs.size(),
-				int(_mod_runs[-1][0]) if not _mod_runs.is_empty() else 0]
+				int(_mod_runs[-1][0]) if not _mod_runs.is_empty() else 0, _mod_indices.size()]
 			_tri_count("цветок (лепестки и прочее)", func(t): _emit_poppy_flower(t, p, def,
 				top, tip_dir, f_side, f_fore, salt, bulk * float(plan_of.get("flower_k", 1.0)),
 				float(plan_of.get("head_m", mine)), open_at, shade, stage, blocks, s))
@@ -4065,6 +4068,7 @@ func _emit_poppy_stem(st: SurfaceTool, p: Dictionary, def: Dictionary,
 			_mod_col.resize(keep[2])
 			_mod_uv2.resize(keep[3])
 			_mod_runs.resize(keep[4])
+			_mod_indices.resize(keep[6])
 			if not _mod_runs.is_empty():
 				_mod_runs[-1][0] = keep[5]
 	if tri_probe_on and is_bud:
@@ -4222,8 +4226,14 @@ func _head_note(pid: int, salt: int, phase: int) -> void:
 	elif phase == 3 and was < 2:
 		heads_skip_pod += 1
 	rec[salt] = phase
+
+
+const MAX_CACHED_INDICES := 524288
 var _tpl: Dictionary = {}
 var _mod_v := PackedVector3Array()
+var _mod_indices := PackedInt32Array()
+var _mod_patterns: Dictionary = {}
+var _mod_cached: int = 0
 var _mod_n := PackedVector3Array()
 var _mod_col := PackedColorArray()
 var _mod_uv2 := PackedVector2Array()
@@ -4233,17 +4243,45 @@ var _mod_k1: Color = Color(0.0, 0.0, 0.0, 0.0)
 var _mod_k2: Color = Color(0.0, 0.0, 0.0, 0.0)
 
 
+func _mod_pattern(arrays: Array) -> Array:
+	var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	if not _mod_patterns.has(indices):
+		_mod_patterns[indices] = [indices, {}]
+	return _mod_patterns[indices]
+
+
+func _mod_place(pattern: Array) -> void:
+	var start: int = _mod_v.size()
+	var ids: PackedInt32Array = pattern[0]
+	if start == 0:
+		_mod_indices.append_array(ids)
+		return
+	var offsets: Dictionary = pattern[1]
+	if offsets.has(start):
+		_mod_indices.append_array(offsets[start])
+		return
+	var shifted := PackedInt32Array()
+	shifted.resize(ids.size())
+	for i in range(ids.size()):
+		shifted[i] = start + ids[i]
+	if _mod_cached + ids.size() <= MAX_CACHED_INDICES:
+		offsets[start] = shifted
+		_mod_cached += ids.size()
+	_mod_indices.append_array(shifted)
+
+
 func _tpl_get(key: String, build: Callable) -> Array:
 	var got = _tpl.get(key)
 	if got == null:
 		var st := SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		build.call(st)
+		st.index()
 		var arrays: Array = st.commit_to_arrays()
 		var v = arrays[Mesh.ARRAY_VERTEX]
 		var n = arrays[Mesh.ARRAY_NORMAL]
 		got = [v if v != null else PackedVector3Array(),
-			n if n != null else PackedVector3Array()]
+			n if n != null else PackedVector3Array(), _mod_pattern(arrays) if v != null else []]
 		_tpl[key] = got
 	return got
 
@@ -4254,6 +4292,7 @@ func _mod_put(tpl: Array, at: Vector3, frame: Basis, size: float, tint: Color,
 	var n: int = v.size()
 	if n == 0:
 		return
+	_mod_place(tpl[-1])
 	_mod_v.append_array(Transform3D(frame.scaled(Vector3(size, size, size)), at) * v)
 	_mod_n.append_array(Transform3D(frame, Vector3.ZERO) * PackedVector3Array(tpl[1]))
 	var cols := PackedColorArray()
@@ -4279,6 +4318,7 @@ func _mod_run(n: int) -> void:
 
 
 func _mod_clear() -> void:
+	_mod_indices = PackedInt32Array()
 	_mod_v = PackedVector3Array()
 	_mod_n = PackedVector3Array()
 	_mod_col = PackedColorArray()
@@ -4312,6 +4352,7 @@ func _mod_commit(mesh: ArrayMesh) -> Array:
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = _mod_v
+	arrays[Mesh.ARRAY_INDEX] = _mod_indices
 	arrays[Mesh.ARRAY_NORMAL] = _mod_n
 	arrays[Mesh.ARRAY_COLOR] = _mod_col
 	arrays[Mesh.ARRAY_TEX_UV] = uvs
@@ -5126,8 +5167,11 @@ func _speck_quad(st: SurfaceTool, at: Vector3, out: Vector3, side_v: Vector3,
 	st.add_vertex(c0)
 	st.add_vertex(at - u + s)
 	st.add_vertex(c2)
-	st.add_vertex(c0)
-	st.add_vertex(c2)
+	if st is GridSurface:
+		st.add_quad()
+	else:
+		st.add_vertex(c0)
+		st.add_vertex(c2)
 	st.add_vertex(at + u - s)
 
 
@@ -8628,7 +8672,6 @@ func _stem_blocked(pid: int, p: Dictionary, spot: Dictionary, def: Dictionary) -
 	return false
 
 
-
 # КРАТЧАЙШЕЕ РАССТОЯНИЕ МЕЖДУ ДВУМЯ ОТРЕЗКАМИ. Ищем пару ближайших точек по
 # общему решению: две прямые, а если ближайшая точка вышла за концы отрезка —
 # прижимаем к концу и пересчитываем вторую. Отдельный случай вырождения (отрезок
@@ -9407,7 +9450,6 @@ func _stem_in_foreign_body(p: Dictionary, spot: Dictionary, def: Dictionary) -> 
 					if at.distance_squared_to(q["pos"]) < need * need:
 						return true
 	return false
-
 
 
 # Расстояние от точки до отрезка — тем же счётом, что и у жилок листа, только в
@@ -10543,7 +10585,7 @@ func _rebuild_part(cell: int, part: int, parts: int) -> int:
 			cell_nodes.erase(key)
 		return 0
 
-	var tufts := SurfaceTool.new()
+	var tufts := GridSurface.new()
 	tufts.begin(Mesh.PRIMITIVE_TRIANGLES)
 	_mod_clear()
 	# ДВЕ ЛИШНИЕ РАЗМЕТКИ — ДОГОН (см. `_morph_put`): в первой середина растения
@@ -10556,7 +10598,7 @@ func _rebuild_part(cell: int, part: int, parts: int) -> int:
 	tufts.set_custom_format(2, SurfaceTool.CUSTOM_RGBA_FLOAT)
 	_morph_none(tufts)
 	var any_tuft := false
-	var coral_mesh: SurfaceTool = null
+	var coral_mesh: GridSurface = null
 	var has_coral := false
 	var mine: int = 0
 	for pid in here:
@@ -10582,7 +10624,7 @@ func _rebuild_part(cell: int, part: int, parts: int) -> int:
 		_emit_pid = int(pid)
 		if _is_coral(PlantsData.ITEMS[patches[pid]["id"]]):
 			if coral_mesh == null:
-				coral_mesh = SurfaceTool.new()
+				coral_mesh = GridSurface.new()
 				coral_mesh.begin(Mesh.PRIMITIVE_TRIANGLES)
 				for channel in range(3):
 					coral_mesh.set_custom_format(channel, SurfaceTool.CUSTOM_RGBA_FLOAT)
@@ -10634,7 +10676,10 @@ func _rebuild_part(cell: int, part: int, parts: int) -> int:
 	tufts.set_material(_blade_mat)
 	# ОТПЕЧАТОК СОБРАННОГО — только для стенда `--printbench`: доказать, что
 	# ускоренная сборка кладёт в меш ровно то же самое, что и прежняя.
+	if any_tuft:
+		tufts.commit(mesh)
 	if print_meshes and any_tuft:
+		tufts.deindex()
 		var arrays: Array = tufts.commit_to_arrays()
 		mesh_print = hash([mesh_print, key])
 		for slot in [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_TEX_UV,
@@ -10658,20 +10703,28 @@ func _rebuild_part(cell: int, part: int, parts: int) -> int:
 					nrms[i] if nrms != null else 0,
 					uvs[i] if uvs != null else 0])
 		if not _mod_v.is_empty():
-			mesh_print = hash([mesh_print, hash(_mod_v), hash(_mod_n), hash(_mod_col),
-				hash(_mod_uv2)])
-			shape_verts += _mod_v.size()
-			for i in range(_mod_v.size()):
+			var points := PackedVector3Array()
+			var normals := PackedVector3Array()
+			var colors := PackedColorArray()
+			var uv2 := PackedVector2Array()
+			for i in _mod_indices:
+				points.append(_mod_v[i])
+				normals.append(_mod_n[i])
+				colors.append(_mod_col[i])
+				uv2.append(_mod_uv2[i])
 				shape_print += hash([_mod_v[i], _mod_n[i], SOLID_SAMPLE_UV])
-	if any_tuft:
-		tufts.commit(mesh)
+			mesh_print = hash([mesh_print, hash(points), hash(normals), hash(colors), hash(uv2)])
+			shape_verts += points.size()
 	_mod_commit(mesh)
 	if has_coral:
 		coral_mesh.set_material(_coral_material())
 		coral_mesh.commit(mesh)
 		if print_meshes:
 			var body_arrays := mesh.surface_get_arrays(mesh.get_surface_count() - 1)
-			var body_points: PackedVector3Array = body_arrays[Mesh.ARRAY_VERTEX]
+			var body_unique: PackedVector3Array = body_arrays[Mesh.ARRAY_VERTEX]
+			var body_points := PackedVector3Array()
+			for index in body_arrays[Mesh.ARRAY_INDEX]:
+				body_points.append(body_unique[index])
 			mesh_print = hash([mesh_print, key, body_points])
 			shape_verts += body_points.size()
 			for point in body_points:
@@ -10739,28 +10792,58 @@ const FUZZ_OF_SPAN: float = 0.5             # ... и в долях радиус�
 # кочки не зависит: на крупной точек просто больше, и потому заросль читается
 # одной поверхностью, а не набором наклеек разного калибра.
 const BODY_TEXEL: float = 0.009
-# Два треугольника пояса между кольцами: сдвиг по кольцу и по сектору. Таблица
-# ПОСТОЯННАЯ нарочно — собранная на месте, она бы заводила по шесть коротких
-# списков на каждый сектор каждого пояса каждой перестройки.
-const BAND_TRI := [[0, 0], [0, 1], [1, 1], [0, 0], [1, 1], [1, 0]]
 
 
-# ПОЯСА ТРЕУГОЛЬНИКОВ ПО СЕТКЕ ТОЧЕК — один на все трубки, шары и чаши, у которых
-# развёртка постоянная. Сетка лежит построчно: `rows` строк по `cols` точек;
-# строка — кольцо или полоса поперёк тела. Клетка кладётся ровно в порядке
-# `BAND_TRI`: (i,j) (i,j+1) (i+1,j+1), затем (i,j) (i+1,j+1) (i+1,j).
-#
-# ЗАЧЕМ ОН ЕСТЬ (11.09.2026). Каждый такой сборщик клал вершину тремя вызовами —
-# нормаль, развёртка, точка, — разбирая при этом таблицу `BAND_TRI` и списки
-# списков на каждую вершину. Развёртка у них одна на всё тело, и ставить её
-# довольно один раз: `SurfaceTool` помнит последнюю. Вершины выходят те же, в том
-# же порядке, с теми же нормалями — проверено отпечатком роста (`--printbench`).
+static func _loose_point(st: SurfaceTool, point: Vector3) -> void:
+	if st is GridSurface:
+		st.add_index(st.next_point)
+		st.next_point += 1
+	st.add_vertex(point)
+
+
+class GridSurface extends SurfaceTool:
+	var next_point := 0
+
+	func add_quad() -> void:
+		add_index(next_point)
+		add_index(next_point + 1)
+		add_index(next_point + 2)
+		add_index(next_point)
+		add_index(next_point + 2)
+		add_index(next_point + 3)
+		next_point += 4
+
+	func add_grid(rows: int, cols: int) -> void:
+		for i in range(rows - 1):
+			var row: int = next_point + i * cols
+			for j in range(cols - 1):
+				var a: int = row + j
+				add_index(a)
+				add_index(a + 1)
+				add_index(a + cols + 1)
+				add_index(a)
+				add_index(a + cols + 1)
+				add_index(a + cols)
+		next_point += rows * cols
+
+
 func _emit_band_grid(st: SurfaceTool, pts: PackedVector3Array,
 		nrms: PackedVector3Array, rows: int, cols: int,
 		colors: PackedColorArray = PackedColorArray(), uvs: PackedVector2Array = PackedVector2Array()) -> void:
 	if rows < 2 or cols < 2:
 		return
 	st.set_uv(SOLID_SAMPLE_UV)
+	if st is GridSurface:
+		for i in range(rows):
+			if not colors.is_empty():
+				st.set_color(colors[i])
+			for j in range(i * cols, (i + 1) * cols):
+				if not uvs.is_empty():
+					st.set_uv(uvs[j])
+				st.set_normal(nrms[j])
+				st.add_vertex(pts[j])
+		st.add_grid(rows, cols)
+		return
 	for i in range(rows - 1):
 		var r0: int = i * cols
 		var r1: int = r0 + cols
@@ -11629,7 +11712,7 @@ func _stem_ring_at(p: Dictionary, nrm: Vector3, r: float, in_dir: Vector3,
 # Кольца развёрнуты ПО КАСАТЕЛЬНОЙ в своей точке, а не одинаково: в этом вся
 # разница с прежним пеньком. У него кольца стояли поперёк направления роста и
 # внизу, и наверху — оттого нижний срез и читался плоским блином на склоне.
-func _emit_root(st: SurfaceTool, p: Dictionary, def: Dictionary,
+func _emit_root(st: GridSurface, p: Dictionary, def: Dictionary,
 		top: Dictionary) -> void:
 	var nrm: Vector3 = p["nrm"]
 	var r_top: float = float(top["r"])
@@ -11709,48 +11792,15 @@ func _emit_root(st: SurfaceTool, p: Dictionary, def: Dictionary,
 				var s: Vector3 = Vector3(ring["side"]).rotated(w, turn_by)
 				ring["side"] = s
 				ring["turn"] = w.cross(s).normalized()
-	for i in range(ROOT_BEND):
-		var lo: Dictionary = rings[i]
-		var hi: Dictionary = rings[i + 1]
-		var v_lo: float = float(i) / float(ROOT_BEND)
-		var v_hi: float = float(i + 1) / float(ROOT_BEND)
-		for j in range(STEM_SIDES):
-			for k in BAND_TRI:
-				var far: bool = int(k[0]) == 1
-				var nxt: bool = int(k[1]) == 1
-				var ring: Dictionary = hi if far else lo
-				var ang: float = TAU * float(j + (1 if nxt else 0)) \
-					/ float(STEM_SIDES)
-				var out: Vector3 = Vector3(ring["side"]) * cos(ang) \
-					+ Vector3(ring["turn"]) * sin(ang)
-				st.set_normal(out)
-				st.set_uv(Vector2(float(j + (1 if nxt else 0)) / float(STEM_SIDES),
-					v_hi if far else v_lo))
-				st.add_vertex(Vector3(ring["at"]) + out * float(ring["r"]))
-	# ТОЛЬКО ЧТО ПОСАЖЕННУЮ ЛОЗУ ЗАКРЫВАЕМ КУПОЛКОМ: пока побега нет, макушка
-	# основания — это открытый торец, и он читается срезом. Дал побег — торец
-	# закроется его коленом, и куполок больше не нужен.
+	for i in range(ROOT_BEND + 1):
+		var ring: Dictionary = rings[i]
+		_emit_stem_ring(st, ring["at"], ring["side"], ring["turn"], ring["r"], float(i) / float(ROOT_BEND))
+	st.add_grid(ROOT_BEND + 1, STEM_SIDES + 1)
 	if int(p.get("kids", 0)) == 0:
 		var cap: Dictionary = rings[ROOT_BEND]
 		var way: Vector3 = Vector3(cap["way"])
 		if way.length_squared() > 0.000001:
-			var dome: Vector3 = Vector3(cap["at"]) + way * (float(cap["r"]) * TIP_DOME)
-			for j in range(STEM_SIDES):
-				var a0: float = TAU * float(j) / float(STEM_SIDES)
-				var a1: float = TAU * float(j + 1) / float(STEM_SIDES)
-				var o0: Vector3 = Vector3(cap["side"]) * cos(a0) \
-					+ Vector3(cap["turn"]) * sin(a0)
-				var o1: Vector3 = Vector3(cap["side"]) * cos(a1) \
-					+ Vector3(cap["turn"]) * sin(a1)
-				st.set_normal(way)
-				st.set_uv(Vector2(0.5, 1.0))
-				st.add_vertex(dome)
-				st.set_normal((o0 + way).normalized())
-				st.set_uv(Vector2(float(j) / float(STEM_SIDES), 1.0))
-				st.add_vertex(Vector3(cap["at"]) + o0 * float(cap["r"]))
-				st.set_normal((o1 + way).normalized())
-				st.set_uv(Vector2(float(j + 1) / float(STEM_SIDES), 1.0))
-				st.add_vertex(Vector3(cap["at"]) + o1 * float(cap["r"]))
+			_emit_stem_cap(st, cap["at"], cap["side"], cap["turn"], cap["r"], 1.0, way)
 
 
 # Кольцо у ПОДОШВЫ ЦВЕТОНОСА: стоит на месте родителя, но развёрнуто по своей
@@ -11813,7 +11863,30 @@ func _stem_curve_way(a: Vector3, ta: Vector3, b: Vector3, tb: Vector3,
 		+ b * (-6.0 * t2 + 6.0 * t) + tb * (span * (3.0 * t2 - 2.0 * t))
 
 
-func _emit_smooth_stem(st: SurfaceTool, theirs: Dictionary, mine: Dictionary,
+func _emit_stem_ring(st: GridSurface, at: Vector3, side: Vector3, turn: Vector3, radius: float,
+		v: float, tip: Vector3 = Vector3.ZERO) -> void:
+	for i in range(STEM_SIDES + 1):
+		var ang: float = TAU * float(i) / float(STEM_SIDES)
+		var out: Vector3 = side * cos(ang) + turn * sin(ang)
+		st.set_normal(out if tip == Vector3.ZERO else (out + tip).normalized())
+		st.set_uv(Vector2(float(i) / float(STEM_SIDES), v))
+		st.add_vertex(at + out * radius)
+
+
+func _emit_stem_cap(st: GridSurface, at: Vector3, side: Vector3, turn: Vector3, radius: float,
+		v: float, tip: Vector3) -> void:
+	st.set_normal(tip)
+	st.set_uv(Vector2(0.5, v))
+	st.add_vertex(at + tip * (radius * TIP_DOME))
+	_emit_stem_ring(st, at, side, turn, radius, v, tip)
+	for i in range(STEM_SIDES):
+		st.add_index(st.next_point)
+		st.add_index(st.next_point + i + 1)
+		st.add_index(st.next_point + i + 2)
+	st.next_point += STEM_SIDES + 2
+
+
+func _emit_smooth_stem(st: GridSurface, theirs: Dictionary, mine: Dictionary,
 		r_a: float, r_b: float, v_far: float, step_deg: float,
 		bark_tints: PackedColorArray = PackedColorArray()) -> PackedVector3Array:
 	var a: Vector3 = theirs["at"]
@@ -11824,7 +11897,6 @@ func _emit_smooth_stem(st: SurfaceTool, theirs: Dictionary, mine: Dictionary,
 	var bend: float = rad_to_deg(maxf(ta.angle_to(chord), tb.angle_to(chord)) * 2.0)
 	var parts: int = clampi(1 + int(bend / maxf(step_deg, 1.0)), 1, SMOOTH_MAX)
 	var centres := PackedVector3Array()
-	var rings: Array = []
 	var side: Vector3 = theirs["side"]
 	for k in range(parts + 1):
 		var t: float = float(k) / float(parts)
@@ -11849,30 +11921,13 @@ func _emit_smooth_stem(st: SurfaceTool, theirs: Dictionary, mine: Dictionary,
 		side = s
 		var turn: Vector3 = s.cross(way).normalized()
 		centres.append(at)
-		rings.append([at, s, turn, lerpf(r_a, r_b, t), v_far * t])
-	var tints := PackedColorArray()
-	if not bark_tints.is_empty():
-		for k in range(parts + 1):
-			tints.append(bark_tints[0].lerp(bark_tints[1], float(k) / float(parts)))
-	for k in range(parts):
-		var lo: Array = rings[k]
-		var hi: Array = rings[k + 1]
-		for i in range(STEM_SIDES):
-			for tri in BAND_TRI:
-				var far: bool = int(tri[0]) == 1
-				var nxt: bool = int(tri[1]) == 1
-				var ring: Array = hi if far else lo
-				if not tints.is_empty():
-					st.set_color(tints[k + int(far)])
-				var ang: float = TAU * float(i + (1 if nxt else 0)) / float(STEM_SIDES)
-				var out: Vector3 = Vector3(ring[1]) * cos(ang) + Vector3(ring[2]) * sin(ang)
-				st.set_normal(out)
-				st.set_uv(Vector2(float(i + (1 if nxt else 0)) / float(STEM_SIDES),
-					float(ring[4])))
-				st.add_vertex(Vector3(ring[0]) + out * float(ring[3]))
+		if not bark_tints.is_empty():
+			st.set_color(bark_tints[0].lerp(bark_tints[1], t))
+		_emit_stem_ring(st, at, s, turn, lerpf(r_a, r_b, t), v_far * t)
+	st.add_grid(parts + 1, STEM_SIDES + 1)
 	return centres
 
-func _emit_stem(st: SurfaceTool, p: Dictionary, def: Dictionary) -> bool:
+func _emit_stem(st: GridSurface, p: Dictionary, def: Dictionary) -> bool:
 	if int(p.get("bloom", 0)) > 0 and _bloom_k(p, def) <= 0.0:
 		return false
 	var from: int = int(p.get("from", -1))
@@ -11959,18 +12014,6 @@ func _emit_stem(st: SurfaceTool, p: Dictionary, def: Dictionary) -> bool:
 	var end_tint: Color = (bark * float(p["body"]["shade"])).srgb_to_linear()
 	st.set_color(end_tint)
 
-	var ring_a: Array = []
-	var ring_b: Array = []
-	var nrms: Array = []
-	for i in range(STEM_SIDES + 1):
-		var ang: float = TAU * float(i) / float(STEM_SIDES)
-		var out_a: Vector3 = Vector3(theirs["side"]) * cos(ang) \
-			+ Vector3(theirs["turn"]) * sin(ang)
-		var out_b: Vector3 = Vector3(mine["side"]) * cos(ang) \
-			+ Vector3(mine["turn"]) * sin(ang)
-		nrms.append([out_a, out_b])
-		ring_a.append(a + out_a * r_a)
-		ring_b.append(b + out_b * r_b)
 	var path := PackedVector3Array([a, b])
 	if def.has("stem_smooth"):
 		var bark_tints := PackedColorArray()
@@ -11982,17 +12025,9 @@ func _emit_stem(st: SurfaceTool, p: Dictionary, def: Dictionary) -> bool:
 		path = _emit_smooth_stem(st, theirs, mine, r_a, r_b, v_far,
 			float(def["stem_smooth"]), bark_tints)
 	else:
-		# Обход не важен: у материала стороны не отсекаются.
-		for i in range(STEM_SIDES):
-			var u0: float = float(i) / float(STEM_SIDES)
-			var u1: float = float(i + 1) / float(STEM_SIDES)
-			for k in BAND_TRI:
-				var far: bool = int(k[0]) == 1
-				var nxt: bool = int(k[1]) == 1
-				st.set_normal(nrms[i + 1 if nxt else i][1 if far else 0])
-				st.set_uv(Vector2(u1 if nxt else u0, v_far if far else 0.0))
-				var ring: Array = ring_b if far else ring_a
-				st.add_vertex(ring[i + 1] if nxt else ring[i])
+		_emit_stem_ring(st, a, theirs["side"], theirs["turn"], r_a, 0.0)
+		_emit_stem_ring(st, b, mine["side"], mine["turn"], r_b, v_far)
+		st.add_grid(2, STEM_SIDES + 1)
 
 	# КОНЧИК ЗАКРЫВАЕМ КУПОЛКОМ. У звена без продолжения трубка обрывалась
 	# открытым торцом, и он читался плоским кружком, будто ветвь отпилили.
@@ -12000,17 +12035,7 @@ func _emit_stem(st: SurfaceTool, p: Dictionary, def: Dictionary) -> bool:
 		var tip: Vector3 = (b - a).normalized()
 		if def.has("stem_smooth"):
 			tip = Vector3(mine["axis"])
-		var top: Vector3 = b + tip * (r_b * TIP_DOME)
-		for i in range(STEM_SIDES):
-			st.set_normal(tip)
-			st.set_uv(Vector2(0.5, v_far))
-			st.add_vertex(top)
-			st.set_normal((Vector3(nrms[i][1]) + tip).normalized())
-			st.set_uv(Vector2(float(i) / float(STEM_SIDES), v_far))
-			st.add_vertex(ring_b[i])
-			st.set_normal((Vector3(nrms[i + 1][1]) + tip).normalized())
-			st.set_uv(Vector2(float(i + 1) / float(STEM_SIDES), v_far))
-			st.add_vertex(ring_b[i + 1])
+		_emit_stem_cap(st, b, mine["side"], mine["turn"], r_b, v_far, tip)
 	if def.has("speck_dens"):
 		var gen: int = 3 if int(p.get("bloom", 0)) > 0 else int(p.get("order", 0)) + 1
 		_emit_stem_specks(st, def, path, r_a, r_b, gen,
@@ -12061,6 +12086,20 @@ const TWIG_SIDES: int = 4
 # `axis` для каждого кольца порознь — и грани пошли бы винтом, потому что у
 # соседних колец опорное направление разное. Переносим `side` с прошлого кольца,
 # сняв с него составляющую вдоль новой оси.
+var _ring_angles: Dictionary = {}
+
+
+func _ring_steps(sides: int) -> PackedFloat64Array:
+	if not _ring_angles.has(sides):
+		var steps := PackedFloat64Array()
+		for i in range(sides + 1):
+			var ang: float = TAU * float(i) / float(sides)
+			steps.append(cos(ang))
+			steps.append(sin(ang))
+		_ring_angles[sides] = steps
+	return _ring_angles[sides]
+
+
 func _emit_tube(st: SurfaceTool, path: PackedVector3Array, r_a: float,
 		r_b: float, axis: Vector3, tint: Color, stage: int,
 		grain: float = 0.0, bark_height: Vector2 = Vector2.ZERO,
@@ -12092,7 +12131,7 @@ func _emit_tube(st: SurfaceTool, path: PackedVector3Array, r_a: float,
 		st.set_uv2(Vector2(float(BARK_COL) / float(COLS), float(stage) / float(STAGES)))
 	st.set_color(tint.srgb_to_linear())
 	# Ось каждого стыка — биссектриса; у концов брать нечего, там своё звено.
-	var ways: Array = []
+	var ways := PackedVector3Array()
 	for k in range(n):
 		var back := Vector3.ZERO
 		var fwd := Vector3.ZERO
@@ -12124,6 +12163,12 @@ func _emit_tube(st: SurfaceTool, path: PackedVector3Array, r_a: float,
 	var skin_repeat: float = clampf(r_a * 8.0, 0.14, 0.52)
 	var around: int = maxi(1, roundi(TAU * r_a / skin_repeat))
 	var sides: int = TWIG_SIDES if grain == 0.0 else (9 if r_a < 0.04 else (32 if r_a < 0.12 else 48))
+	var angles := _ring_steps(sides)
+	var width := minf(parent_radius * 0.62, r_a * 0.92)
+	rings.resize(n * (sides + 1))
+	norms.resize(rings.size())
+	if grain != 0.0:
+		uvs.resize(rings.size())
 	for k in range(n):
 		if grain != 0.0 and k > 0:
 			along_path += path[k].distance_to(path[k - 1])
@@ -12137,7 +12182,9 @@ func _emit_tube(st: SurfaceTool, path: PackedVector3Array, r_a: float,
 		side = side.normalized()
 		var turn: Vector3 = way.cross(side).normalized()
 		var cap: float = maxf(0.0, float(k - last) * PI / 6.0)
-		var r: float = lerpf(r_a, r_b, float(mini(k, last)) / float(last)) * cos(cap)
+		var cap_cos := cos(cap)
+		var cap_axis := way * sin(cap)
+		var r: float = lerpf(r_a, r_b, float(mini(k, last)) / float(last)) * cap_cos
 		if neck != 1.0:
 			var from_base: float = path[k].distance_to(path[0])
 			r *= lerpf(neck, 1.0, smoothstep(0.0, r_a * 2.85, from_base))
@@ -12158,35 +12205,36 @@ func _emit_tube(st: SurfaceTool, path: PackedVector3Array, r_a: float,
 			tone = tone.lerp(Color("de3725"), smoothstep(0.79, 1.0, high))
 			tone.a = high
 			colors.append(tone.srgb_to_linear())
+		var slope := taper_slope
+		if grain != 0.0 and k <= last and neck > 1.0:
+			var t := clampf(along_path / (r_a * 2.85), 0.0, 1.0)
+			slope += (neck - 1.0) * t * (1.0 - t) * 2.1
+		var tilt := way * slope
+		var v := along_path / skin_repeat + grain
+		var join := parent_radius > 0.0 and along_path < parent_radius + r_a * 2.0
+		var row := k * (sides + 1)
 		for i in range(sides + 1):
-			var ang: float = TAU * float(i) / float(sides)
-			var dir: Vector3 = side * cos(ang) + turn * sin(ang)
+			var dir: Vector3 = side * angles[2 * i] + turn * angles[2 * i + 1]
 			if grain != 0.0:
-				uvs.append(Vector2(float(i * around) / float(sides) + grain,
-					along_path / skin_repeat + grain))
+				uvs[row + i] = Vector2(float(i * around) / float(sides) + grain, v)
 			var normal: Vector3 = dir
 			var vertex := path[k] + dir * r
 			if grain != 0.0 and k <= last:
-				var slope := taper_slope
-				if neck > 1.0:
-					var t := clampf(along_path / (r_a * 2.85), 0.0, 1.0)
-					slope += (neck - 1.0) * t * (1.0 - t) * 2.1
-				normal = (dir + way * slope).normalized()
-				if parent_radius > 0.0 and along_path < parent_radius + r_a * 2.0:
+				normal = (dir + tilt).normalized()
+				if join:
 					var offset := vertex - path[0]
 					var along := maxf(0.0, offset.dot(parent_axis)) if at_fork else 0.0
 					var lateral := offset.slide(parent_axis)
 					var shell := lateral + parent_axis * (along / cap_length)
 					var gap := shell.length() - parent_radius
 					var outward := (lateral + parent_axis * (along / (cap_length * cap_length))).normalized()
-					var width := minf(parent_radius * 0.62, r_a * 0.92)
 					if absf(gap) < width and k > 0:
 						var flare := 1.0 - absf(gap) / width
 						vertex += outward * (0.22 * width * flare * flare)
 					normal = outward.lerp(normal, smoothstep(-0.08 * width, 1.40 * width, gap)).normalized()
-			norms.append((normal * cos(cap) + way * sin(cap)).normalized()
-				if grain != 0.0 or cap > 0.0 else dir)
-			rings.append(vertex)
+			norms[row + i] = (normal * cap_cos + cap_axis).normalized() \
+				if grain != 0.0 or cap > 0.0 else dir
+			rings[row + i] = vertex
 	if grain != 0.0 and not _joint_probe.is_empty():
 		_probe_coral_rim(path, rings, sides, last, parent_radius)
 	else:
@@ -13925,10 +13973,6 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 	# нормировка выносит красный канал за единицу, и вместо мака выходит бледный
 	# лосось. У мака цвет и есть цвет — картинка лепестка почти белая нарочно,
 	# чтобы его пропустить.
-	var wide_px: float = float(COLS * TILE)
-	var high_px: float = float(STAGES * TILE)
-	var v_tip: float = (float(stage * TILE) + 0.5) / high_px
-	var v_foot: float = (float((stage + 1) * TILE) - 0.5) / high_px
 	var rows: int = maxi(rows_over if rows_over > 0 else int(def.get("petal_rows", 2)), 1)
 	var per: int = maxi(per_over if per_over > 0 else int(def.get("petal_per_row", 3)), 1)
 	var open_in: float = deg_to_rad(open_over if open_over > -900.0 else float(def.get("petal_open", 50.0)))
@@ -14017,8 +14061,10 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 				#
 				# Три пробы, и первая — задуманное направление: у свободного
 				# лепестка она же и выигрывает, лишней работы нет.
+				var line_of: Dictionary = {}
+				var gap := 9.9
+				var fold := 9.9
 				if room > 0.0 and not blocks.is_empty():
-					var best_f := 9.9
 					var best_a: float = ang
 					# УГЛОВ НА ВЫБОР ШЕСТЬ, А НЕ ДВА (её кадр 12.09.2026 с
 					# обводкой: «найди причину карликовости этих лепестков»).
@@ -14035,18 +14081,19 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 						if d_try.length_squared() < 0.000001:
 							continue
 						d_try = d_try.normalized()
-						var g_try: float = _petal_gap(petal_path(
-							seat + d_try * ring_m, up, d_try, long,
-							bend, lean, dip_f, curl_f, flare_at)["pts"], blocks, mine_stem,
-							half)
+						var trial := petal_path(seat + d_try * ring_m, up, d_try, long,
+							bend, lean, dip_f, curl_f, flare_at)
+						var g_try: float = _petal_gap(trial["pts"], blocks, mine_stem, half)
 						# ЗАДУМАННОЕ НАПРАВЛЕНИЕ — оно же и мерка «как было бы
 						# без всей этой возни»: ни отворота, ни складывания.
 						if is_zero_approx(float(turn_try)):
 							petal_gap_raw = minf(petal_gap_raw, g_try)
 						var f_try: float = 0.0 if g_try >= room else clampf(
 							1.0 - g_try / maxf(room, 0.0001), 0.0, 1.0)
-						if f_try < best_f:
-							best_f = f_try
+						if f_try < fold:
+							fold = f_try
+							gap = g_try
+							line_of = trial
 							best_a = a_try
 						if f_try <= 0.001:
 							break
@@ -14078,8 +14125,9 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 				# НА СГИБЕ (разложи их поровну — и сгиб сгладился бы в дугу, а
 				# нужен перелом у донца); у чаши их четыре и они идут по дуге.
 				# Считает их `petal_path` — одна на сборку и на проверку.
-				var line_of: Dictionary = petal_path(seat_at, up, out_dir, long,
-					bend, lean, dip_f, curl_f, flare_at)
+				if line_of.is_empty():
+					line_of = petal_path(seat_at, up, out_dir, long,
+						bend, lean, dip_f, curl_f, flare_at)
 				# ЛЕПЕСТОК СКЛАДЫВАЕТСЯ ПЕРЕД ПРЕПЯТСТВИЕМ (её слово 07.09.2026).
 				#
 				# Сложенный — это три вещи разом, и порознь ни одна не годится:
@@ -14098,8 +14146,6 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 				var hug_at: float = hug
 				if room > 0.0 and not blocks.is_empty():
 					petals_seen += 1
-					var fold: float = _petal_fold(line_of["pts"], blocks,
-						mine_stem, half, room)
 					if fold > 0.001:
 						petals_folded += 1
 						# ПЕРЕВЕС — НА УКОРОЧЕНИЕ И СВОРАЧИВАНИЕ, А НЕ НА ПОДЪЁМ,
@@ -14131,17 +14177,17 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 							face = side.cross(tilt_at.normalized()).normalized()
 					# ЧТО ВЫШЛО ПОСЛЕ СКЛАДЫВАНИЯ — по той самой линии, что
 					# ложится в меш. Разбор — у счётчиков выше.
-					petal_gap_min = minf(petal_gap_min,
-						_petal_gap(line_of["pts"], blocks, mine_stem, half_at))
+						gap = _petal_gap(line_of["pts"], blocks, mine_stem, half_at)
+					petal_gap_min = minf(petal_gap_min, gap)
 					var short_k: float = long_at / maxf(long, 0.000001)
 					petal_short_min = minf(petal_short_min, short_k)
 					if short_k < 0.9:
 						petals_small += 1
 				var mids: Array = line_of["pts"]
 				var vs: Array = line_of["vs"]
-				var pts: Array = []
+				var pts := PackedVector3Array()
+				var cols: int = across + 1
 				for iy in range(mids.size()):
-					var line: Array = []
 					if hug_at > 0.0:
 						# ЧАША ПОПЕРЁК, КРАЯ К СЕРДЦЕВИНЕ — разбор у `petal_hug` в
 						# карточке мака. Кривизна поперёк — доля кривизны круга
@@ -14166,27 +14212,24 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 						for ix in range(across + 1):
 							var h: float = half_at * (float(ix) / float(across) * 2.0 - 1.0)
 							if absf(bend_k) < 0.0001:
-								line.append(mid + side * h)
+								pts.append(mid + side * h)
 							else:
-								line.append(mid + side * (sin(h * bend_k) / bend_k)
+								pts.append(mid + side * (sin(h * bend_k) / bend_k)
 									+ inner * ((1.0 - cos(h * bend_k)) / bend_k))
 					else:
 						for ix in range(across + 1):
 							var w: float = float(ix) / float(across) * 2.0 - 1.0
 							# Чаша поперёк: у донца лепесток сложен, к концу распрямлён.
 							var cup: float = bow_at * half_at * w * w * float(vs[iy])
-							line.append(Vector3(mids[iy]) + side * (half_at * w)
+							pts.append(Vector3(mids[iy]) + side * (half_at * w)
 								+ face * cup)
 					if wave > 0.0:
 						var furrow: float = pow(float(vs[iy]), 1.6) * size * wave
 						for ix in range(across + 1):
 							var u: float = float(ix) / float(across)
-							line[ix] += face * (furrow * sin(TAU * (2.5 * u + 0.38 * float(vs[iy]))))
-					pts.append(line)
+							pts[iy * cols + ix] += face * (furrow * sin(TAU * (2.5 * u + 0.38 * float(vs[iy]))))
 				var col: int = first_col + (int(_hash01(salt + row * 131 + k * 29)
 					* float(kinds)) % kinds)
-				var u0: float = (float(col * TILE) + 0.5) / wide_px
-				var u1: float = (float((col + 1) * TILE) - 0.5) / wide_px
 				# ОДНА СТОРОНА НА ВЕСЬ ЛЕПЕСТОК, А НЕ НА КАЖДУЮ ТОЧКУ (её кадр
 				# 11.09.2026: «на сгибах лепестков появляются светлые зоны»).
 				#
@@ -14200,37 +14243,16 @@ func _emit_petals(st: SurfaceTool, flowers: Array, p: Dictionary,
 				#
 				# Сторону решает кончик: там лепесток идёт под своим `lean`, и
 				# сравнение с `face` верно всегда.
-				var nrms: Array = []
-				for iy in range(mids.size()):
-					var line: Array = []
-					for ix in range(across + 1):
-						var du: Vector3 = Vector3(pts[iy][mini(ix + 1, across)]) \
-							- Vector3(pts[iy][maxi(ix - 1, 0)])
-						var dv: Vector3 = Vector3(pts[mini(iy + 1, mids.size() - 1)][ix]) \
-							- Vector3(pts[maxi(iy - 1, 0)][ix])
-						line.append(du.cross(dv))
-					nrms.append(line)
+				var nrms := _sheet_normals(pts, mids.size(), cols)
 				var tip_side := 0.0
 				for ix in range(across + 1):
-					tip_side += Vector3(nrms[mids.size() - 1][ix]).dot(face)
+					tip_side += nrms[nrms.size() - cols + ix].dot(face)
 				var turn: float = -1.0 if tip_side < 0.0 else 1.0
-				for iy in range(mids.size()):
-					for ix in range(across + 1):
-						var n: Vector3 = nrms[iy][ix]
-						nrms[iy][ix] = face if n.length_squared() < 0.000000001 \
-							else n.normalized() * turn
-				for iy in range(mids.size() - 1):
-					for ix in range(across):
-						for t in BAND_TRI:
-							var far: bool = int(t[0]) == 1
-							var nxt: bool = int(t[1]) == 1
-							var gy: int = iy + (1 if far else 0)
-							var gx: int = ix + (1 if nxt else 0)
-							var u: float = float(gx) / float(across)
-							var v: float = float(vs[gy])
-							st.set_normal(nrms[gy][gx])
-							st.set_uv(Vector2(lerpf(u0, u1, u), lerpf(v_foot, v_tip, v)))
-							st.add_vertex(pts[gy][gx])
+				for i in range(nrms.size()):
+					var n: Vector3 = nrms[i]
+					nrms[i] = face if n.length_squared() < 0.000000001 else n.normalized() * turn
+				_emit_band_grid(st, pts, nrms, mids.size(), cols, PackedColorArray(),
+					_sheet_uv(col, stage, across, vs, false))
 
 
 func _emit_boards(st: SurfaceTool, plan: Array, first_col: int, p: Dictionary,
@@ -14253,10 +14275,6 @@ func _emit_boards(st: SurfaceTool, plan: Array, first_col: int, p: Dictionary,
 	# ровно на границе клеток, а разметка по треугольнику считается с округлением
 	# — и крайняя точка кадра нет-нет да и брала точку слева. Полточки внутрь
 	# убирают это начисто: по краям дощечки теперь СЕРЕДИНЫ крайних точек клетки.
-	var wide_px: float = float(COLS * TILE)
-	var high_px: float = float(STAGES * TILE)
-	var v_tip: float = (float(stage * TILE) + 0.5) / high_px   # верх клетки — кончик
-	var v_foot: float = (float((stage + 1) * TILE) - 0.5) / high_px   # низ — черешок
 	# Вторая разметка ОТРИЦАТЕЛЬНАЯ — знак шейдеру, что заворачивать нечего: лист
 	# берёт вырезанную фигурку целиком, а не повторяющийся образец, как кора.
 	st.set_uv2(Vector2(-1.0, -1.0))
@@ -14264,56 +14282,71 @@ func _emit_boards(st: SurfaceTool, plan: Array, first_col: int, p: Dictionary,
 	for leaf in plan:
 		st.set_color((hue * float(leaf["shade"])).srgb_to_linear())
 		var col: int = first_col + int(leaf["kind"])
-		var u0: float = (float(col * TILE) + 0.5) / wide_px
-		var u1: float = (float((col + 1) * TILE) - 0.5) / wide_px
 		var along: Vector3 = leaf["along"]
 		var face: Vector3 = leaf["face"]
 		var wide: Vector3 = leaf["wide"]
 		var long: float = leaf["long"]
 		var half: float = leaf["half"]
-		var pts: Array = []
+		var pts := PackedVector3Array()
+		var at: Vector3 = leaf["at"]
 		for iy in range(steps):
 			var t: float = float(iy) / float(LEAF_GRID)
-			var row: Array = []
 			for ix in range(steps):
 				var w: float = float(ix) / float(LEAF_GRID) * 2.0 - 1.0
 				# Чаша поперёк — от черешка к кончику, а не по всей длине: у
 				# самого черешка листу выгибаться нечем.
 				var lift: float = bow * half * w * w * t - sag * long * t * t
-				row.append(Vector3(leaf["at"]) + along * (long * t)
+				pts.append(at + along * (long * t)
 					+ wide * (half * w) + face * lift)
-			pts.append(row)
 		# Нормали — по соседним точкам самой дощечки: взятая от геометрии всегда
 		# сходится с тем, что видно, а выведенная отдельной формулой рано или
 		# поздно с ней разойдётся.
-		var nrms: Array = []
-		for iy in range(steps):
-			var row: Array = []
-			for ix in range(steps):
-				var du: Vector3 = Vector3(pts[iy][mini(ix + 1, steps - 1)]) \
-					- Vector3(pts[iy][maxi(ix - 1, 0)])
-				var dv: Vector3 = Vector3(pts[mini(iy + 1, steps - 1)][ix]) \
-					- Vector3(pts[maxi(iy - 1, 0)][ix])
-				var n: Vector3 = du.cross(dv)
-				if n.length_squared() < 0.000000001:
-					n = face
-				n = n.normalized()
-				row.append(n if n.dot(face) >= 0.0 else -n)
-			nrms.append(row)
-		for iy in range(LEAF_GRID):
-			for ix in range(LEAF_GRID):
-				for k in BAND_TRI:
-					var far: bool = int(k[0]) == 1
-					var nxt: bool = int(k[1]) == 1
-					var gy: int = iy + (1 if far else 0)
-					var gx: int = ix + (1 if nxt else 0)
-					var fu: float = float(gx) / float(LEAF_GRID)
-					if bool(leaf["flip"]):
-						fu = 1.0 - fu
-					st.set_normal(nrms[gy][gx])
-					st.set_uv(Vector2(lerpf(u0, u1, fu),
-						lerpf(v_foot, v_tip, float(gy) / float(LEAF_GRID))))
-					st.add_vertex(pts[gy][gx])
+		var nrms := _sheet_normals(pts, steps, steps)
+		for i in range(nrms.size()):
+			var n: Vector3 = nrms[i]
+			if n.length_squared() < 0.000000001:
+				n = face
+			n = n.normalized()
+			nrms[i] = n if n.dot(face) >= 0.0 else -n
+		_emit_band_grid(st, pts, nrms, steps, steps, PackedColorArray(),
+			_sheet_uv(col, stage, LEAF_GRID, [], bool(leaf["flip"])))
+
+
+var _sheet_layouts: Dictionary = {}
+
+
+func _sheet_uv(col: int, stage: int, across: int, vs: Array, flip: bool) -> PackedVector2Array:
+	var key: Array = [col, stage, across, vs, flip]
+	if _sheet_layouts.has(key):
+		return _sheet_layouts[key]
+	var wide_px: float = float(COLS * TILE)
+	var high_px: float = float(STAGES * TILE)
+	var u0: float = (float(col * TILE) + 0.5) / wide_px
+	var u1: float = (float((col + 1) * TILE) - 0.5) / wide_px
+	var v_tip: float = (float(stage * TILE) + 0.5) / high_px
+	var v_foot: float = (float((stage + 1) * TILE) - 0.5) / high_px
+	var uvs := PackedVector2Array()
+	for iy in range(across + 1 if vs.is_empty() else vs.size()):
+		var v: float = float(iy) / float(across) if vs.is_empty() else float(vs[iy])
+		for ix in range(across + 1):
+			var u: float = float(ix) / float(across)
+			uvs.append(Vector2(lerpf(u0, u1, 1.0 - u if flip else u), lerpf(v_foot, v_tip, v)))
+	_sheet_layouts[key] = uvs
+	return uvs
+
+
+static func _sheet_normals(pts: PackedVector3Array, rows: int, cols: int) -> PackedVector3Array:
+	var result := PackedVector3Array()
+	result.resize(pts.size())
+	for y in range(rows):
+		var row: int = y * cols
+		var up: int = mini(y + 1, rows - 1) * cols
+		var down: int = maxi(y - 1, 0) * cols
+		for x in range(cols):
+			var du := pts[row + mini(x + 1, cols - 1)] - pts[row + maxi(x - 1, 0)]
+			var dv := pts[up + x] - pts[down + x]
+			result[row + x] = du.cross(dv)
+	return result
 
 
 # ВОРС — раскладка торчащих картинок. Место на теле: доля радиуса и угол,
@@ -14596,8 +14629,18 @@ func _coral_flower_progress(pid: int, plant: Dictionary) -> void:
 			entry["lights"].append(lamp)
 	for lamp in entry.get("lights", []):
 		lamp.light_energy = 0.0 if is_dead(plant) else 0.005 * opened
-	for node in entry.get("flowers", []):
-		node.set_instance_shader_parameter("coral_opening", float(plant.get("coral_bloom", 0.0)))
+	var opening: float = plant.get("coral_bloom", 0.0)
+	var flowers: Array = entry.get("flowers", [])
+	for kind in range(flowers.size()):
+		var node: MultiMeshInstance3D = flowers[kind]
+		match kind:
+			0:
+				node.visible = opening < 0.40
+			1:
+				node.visible = opening > 0.08 and opening < 0.67
+			_:
+				node.visible = opening > 0.12
+		node.set_instance_shader_parameter("coral_opening", opening)
 		node.set_instance_shader_parameter("coral_age", float(plant.get("coral_after", 0.0)) / CORAL_AFTER)
 
 
@@ -15328,7 +15371,8 @@ func _emit_coral(st: SurfaceTool, p: Dictionary, def: Dictionary, slice_i: int,
 				continue
 			var bough: PackedVector3Array = shoot["path"]
 			var parent: int = shoot["parent"]
-			var attachment: float = float(path.find(bough[0])) / 18.0
+			var joint: int = path.find(bough[0]) if parent < 0 else -1
+			var attachment: float = float(joint) / 18.0
 			if parent < 0 and k < attachment:
 				continue
 			var amount := smoothstep(float(shoot["start"]), float(shoot["start"]) + float(shoot["span"]), age)
@@ -15344,7 +15388,6 @@ func _emit_coral(st: SurfaceTool, p: Dictionary, def: Dictionary, slice_i: int,
 			var join_axis: Vector3 = shoots[parent]["way"] if parent >= 0 else (path[-1] - path[-2]).normalized()
 			var join_r: float = float(shoots[parent]["radius"]) * CORAL_SHOOT_TAPER if parent >= 0 else tip_radius
 			if parent < 0 and not shoot.has("terminal"):
-				var joint := path.find(bough[0])
 				join_axis = (path[joint + 1] - path[joint - 1]).normalized()
 				join_r = weight * lerpf(1.0, arm["taper"], attachment)
 			_emit_tube(st, shown, radius, drawn_tip, Vector3.UP, wood, stage,
@@ -15439,7 +15482,7 @@ func _emit_coral_flower(st: SurfaceTool, salt: int) -> void:
 		_emit_globe(st, head, axis, 0.023, 2.32, Color("f7b41e" if pin % 2 else "ffdd47"), out, stage, 4, 3)
 
 
-func _emit_tuft(st: SurfaceTool, p: Dictionary, slice_i: int = 0,
+func _emit_tuft(st: GridSurface, p: Dictionary, slice_i: int = 0,
 		slices: int = 1, pid: int = -1) -> bool:
 	var def: Dictionary = PlantsData.ITEMS[p["id"]]
 	if p.has("bush"):
@@ -15687,43 +15730,30 @@ func _emit_tuft(st: SurfaceTool, p: Dictionary, slice_i: int = 0,
 	# `see_through`.
 	st.set_uv2(Vector2(float(_body_col(def)) / float(COLS), float(bstage) / float(STAGES)))
 	st.set_color((hue * float(body["shade"])).srgb_to_linear())
+	var top_index: int = st.next_point
+	st.set_normal(up)
+	st.set_uv(apex_uv)
+	st.add_vertex(apex)
+	for i in range(pts.size()):
+		st.set_normal(nrms[i])
+		st.set_uv(cuts[i])
+		st.add_vertex(pts[i])
+	var first: int = top_index + 1
 	for s in range(SECTORS):
 		var s2: int = (s + 1) % SECTORS
-		# Макушка: веер от середины к первому кольцу.
-		st.set_normal(up)
-		st.set_uv(apex_uv)
-		st.add_vertex(apex)
-		st.set_normal(nrms[s])
-		st.set_uv(cuts[s])
-		st.add_vertex(pts[s])
-		st.set_normal(nrms[s2])
-		st.set_uv(cuts[s2])
-		st.add_vertex(pts[s2])
-		# Пояса между кольцами — в порядке `BAND_TRI`: (r,s) (r,s2) (r+1,s2),
-		# затем (r,s) (r+1,s2) (r+1,s).
+		st.add_index(top_index)
+		st.add_index(first + s)
+		st.add_index(first + s2)
 		for r in range(rings - 1):
-			var ia: int = r * SECTORS + s
-			var ib: int = r * SECTORS + s2
-			var ic: int = (r + 1) * SECTORS + s2
-			var ie: int = (r + 1) * SECTORS + s
-			st.set_normal(nrms[ia])
-			st.set_uv(cuts[ia])
-			st.add_vertex(pts[ia])
-			st.set_normal(nrms[ib])
-			st.set_uv(cuts[ib])
-			st.add_vertex(pts[ib])
-			st.set_normal(nrms[ic])
-			st.set_uv(cuts[ic])
-			st.add_vertex(pts[ic])
-			st.set_normal(nrms[ia])
-			st.set_uv(cuts[ia])
-			st.add_vertex(pts[ia])
-			st.set_normal(nrms[ic])
-			st.set_uv(cuts[ic])
-			st.add_vertex(pts[ic])
-			st.set_normal(nrms[ie])
-			st.set_uv(cuts[ie])
-			st.add_vertex(pts[ie])
+			var ia: int = first + r * SECTORS + s
+			var ib: int = first + r * SECTORS + s2
+			st.add_index(ia)
+			st.add_index(ib)
+			st.add_index(ib + SECTORS)
+			st.add_index(ia)
+			st.add_index(ib + SECTORS)
+			st.add_index(ia + SECTORS)
+	st.next_point = first + pts.size()
 
 	# ВОРС ПО ОБОДУ — ПОСЛЕДНИМ, поверх готового тела: он и садится на его край.
 	# Ворс есть не у всякого вида; обод списком собираем только тому, у кого он есть.
@@ -15830,6 +15860,7 @@ func _tpl_paint(key: String, build: Callable) -> Array:
 		var st := SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		build.call(st)
+		st.index()
 		var arrays: Array = st.commit_to_arrays()
 		var v = arrays[Mesh.ARRAY_VERTEX]
 		var n = arrays[Mesh.ARRAY_NORMAL]
@@ -15837,7 +15868,7 @@ func _tpl_paint(key: String, build: Callable) -> Array:
 		var uv2 = arrays[Mesh.ARRAY_TEX_UV2]
 		got = [v if v != null else PackedVector3Array(),
 			n if n != null else PackedVector3Array(),
-			c if c != null else PackedColorArray(), uv2]
+			c if c != null else PackedColorArray(), uv2, _mod_pattern(arrays) if v != null else []]
 		_tpl[key] = got
 	return got
 
@@ -15851,13 +15882,14 @@ func _mod_put_paint(tpl: Array, at: Vector3, frame: Basis, turn: Basis) -> void:
 	var n: int = v.size()
 	if n == 0:
 		return
+	_mod_place(tpl[-1])
 	_mod_v.append_array(Transform3D(frame, at) * v)
 	_mod_n.append_array(Transform3D(turn, Vector3.ZERO) * PackedVector3Array(tpl[1]))
 	_mod_col.append_array(tpl[2])
 	_mod_uv2.append_array(tpl[3])
 	if sedum_probe:
 		@warning_ignore("integer_division")
-		sedum_tris += n / 3
+		sedum_tris += (tpl[-1][0] as PackedInt32Array).size() / 3
 	_mod_run(n)
 
 
@@ -16275,7 +16307,7 @@ func _emit_sedum_fruit(st: SurfaceTool, def: Dictionary, seat: Vector3, up: Vect
 const RIM_FUZZ_PER: int = 2                 # ворсинок на сектор обода
 const RIM_FUZZ_SINK: float = 0.30           # насколько корень утоплен в тело
 
-func _emit_rim_fuzz(st: SurfaceTool, def: Dictionary, ring: Array, norms: Array,
+func _emit_rim_fuzz(st: GridSurface, def: Dictionary, ring: Array, norms: Array,
 		up: Vector3, span: float, hue: Color, stage_f: float, m: float,
 		salt: int) -> void:
 	var tall: float = float(def.get("fuzz_tall", 0.0))
@@ -16336,11 +16368,11 @@ func _emit_rim_fuzz(st: SurfaceTool, def: Dictionary, ring: Array, norms: Array,
 			var uvs := [Vector2(u0, v1), Vector2(u1, v1), Vector2(u1, v0),
 				Vector2(u0, v0)]
 			# Стороны у материала не отсекаются, поэтому порядок обхода не важен.
-			for tri in [[0, 1, 2], [0, 2, 3]]:
-				for q in tri:
-					st.set_normal(stand)
-					st.set_uv(uvs[q])
-					st.add_vertex(quad[q])
+			st.set_normal(stand)
+			for q in range(4):
+				st.set_uv(uvs[q])
+				st.add_vertex(quad[q])
+			st.add_quad()
 
 
 # =============================================================================
@@ -16659,7 +16691,7 @@ func _emit_fuzz(st: SurfaceTool, fuzz: Array, m: float, centre: Vector3,
 			for j in tri:
 				st.set_normal(stand)
 				st.set_uv(uvs[j])
-				st.add_vertex(quad[j])
+				_loose_point(st, quad[j])
 
 
 func _hash01(n: int) -> float:

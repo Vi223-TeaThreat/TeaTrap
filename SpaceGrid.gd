@@ -414,6 +414,7 @@ func load_state(d: Dictionary) -> void:
 	lattice = PackedVector3Array()
 	lattice.resize(seeds.size())
 	_node_index = {}
+	_facet_cache.clear()
 	for i in range(seeds.size()):
 		var node := Vector3i(_node_xyz[i * 3], _node_xyz[i * 3 + 1], _node_xyz[i * 3 + 2])
 		lattice[i] = Vector3(node) * _spacing
@@ -522,6 +523,7 @@ func _scatter(radius: float, top_edge: float, bottom: float) -> void:
 	seeds = PackedVector3Array()
 	lattice = PackedVector3Array()
 	_node_index = {}
+	_facet_cache.clear()
 	var gap := _spacing * MIN_SEP
 	var nx := int(ceil(radius / _spacing)) + 1
 	var ny_lo := int(floor(bottom / _spacing)) - 1
@@ -2300,6 +2302,66 @@ func surface_near(p: Vector3, calm: bool = false) -> Dictionary:
 # сесть там не на что. Если ни один не подошёл, земли рядом ПРОСТО НЕТ: пусть
 # растения там не будет, чем оно повиснет в воздухе.
 func _snap_to_facet(at: Vector3, home: int, calm: bool = false) -> Dictionary:
+	var patch := _facets_for(home, calm)
+	var vectors := patch.vectors
+	var values := patch.values
+	var best_room: float = -INF
+	var best: Vector3 = at
+	var found := false
+	var k := 0
+	for i in range(0, vectors.size(), 5):
+		var v: Vector3 = at - vectors[i]
+		var det: float = values[k]
+		k += 3
+		var l1: float = v.dot(vectors[i + 1]) / det
+		var l2: float = v.dot(vectors[i + 2]) / det
+		var l3: float = v.dot(vectors[i + 3]) / det
+		var room: float = minf(minf(l1, l2), minf(l3, 1.0 - l1 - l2 - l3))
+		if room <= best_room:
+			continue
+		var g: Vector3 = vectors[i + 4]
+		var f0: float = values[k - 2]
+		var mag2: float = values[k - 1]
+		best_room = room
+		best = at - g * ((f0 + g.dot(v) - SOLID_AT) / mag2)
+		found = true
+	# Далеко за своим тетраэдром или далеко от точки — значит, попали не в тот
+	# срез, а в чужой по соседству. Такому месту верить нельзя.
+	if not found or best_room < -0.35 or best.distance_to(at) > _spacing * 0.6:
+		return {}
+	var hit_cell: int = cell_at(best)
+	if hit_cell < 0 or not in_play(hit_cell):
+		return {}
+	return {"pos": best, "cell": hit_cell}
+
+
+class FacetPatch:
+	var home: int
+	var nodes := PackedInt32Array()
+	var samples := PackedFloat32Array()
+	var vectors := PackedVector3Array()
+	var values := PackedFloat64Array()
+
+	func matches(field: PackedFloat32Array) -> bool:
+		for i in range(nodes.size()):
+			if nodes[i] >= 0 and field[nodes[i]] != samples[i]:
+				return false
+		return true
+
+
+const FACET_CACHE_SIZE := 2048
+var _facet_cache: Array[FacetPatch] = []
+
+
+func _facets_for(home: int, calm: bool) -> FacetPatch:
+	if _facet_cache.is_empty():
+		_facet_cache.resize(FACET_CACHE_SIZE)
+	var slot: int = home % FACET_CACHE_SIZE
+	var patch: FacetPatch = _facet_cache[slot]
+	if not calm and patch != null and patch.home == home and patch.matches(fill):
+		return patch
+	patch = FacetPatch.new()
+	patch.home = home
 	if _snap_tets.is_empty():
 		_build_snap_tables()
 	var node: Vector3i = node_of(home)
@@ -2314,24 +2376,30 @@ func _snap_to_facet(at: Vector3, home: int, calm: bool = false) -> Dictionary:
 			for ox in range(3):
 				near27[ox + oy * 3 + oz * 9] = int(_node_index.get(
 					node + Vector3i(ox - 1, oy - 1, oz - 1), -1))
+	var samples := PackedFloat32Array()
+	samples.resize(27)
+	for i in range(27):
+		var s: int = near27[i]
+		if s >= 0:
+			samples[i] = _fv(s, true) if calm else fill[s]
+	var vectors := PackedVector3Array()
+	var values := PackedFloat64Array()
 	var idx := PackedInt32Array()
 	idx.resize(8)
 	var val := PackedFloat32Array()
 	val.resize(8)
-	var best_room: float = -INF
-	var best: Vector3 = at
-	var found := false
 	for cube in range(8):
 		var from_c: int = cube * 8
 		var ok := true
 		var below := 0
 		for c in range(8):
-			var s: int = near27[_snap_corner[from_c + c]]
+			var corner: int = _snap_corner[from_c + c]
+			var s: int = near27[corner]
 			if s < 0:
 				ok = false
 				break
 			idx[c] = s
-			val[c] = _fv(s, true) if calm else fill[s]
+			val[c] = samples[corner]
 			if val[c] <= SOLID_AT:
 				below += 1
 		if not ok or below == 0 or below == 8:
@@ -2353,32 +2421,27 @@ func _snap_to_facet(at: Vector3, home: int, calm: bool = false) -> Dictionary:
 				continue
 			var c2: Vector3 = e3.cross(e1)
 			var c3: Vector3 = e1.cross(e2)
-			var v: Vector3 = at - p0
-			var l1: float = v.dot(c1) / det
-			var l2: float = v.dot(c2) / det
-			var l3: float = v.dot(c3) / det
-			# Насколько точка ВНУТРИ: у своего тетраэдра все четыре доли
-			# неотрицательны. Берём лучший — на границе годятся оба.
-			var room: float = minf(minf(l1, l2), minf(l3, 1.0 - l1 - l2 - l3))
-			if room <= best_room:
-				continue
 			var f0: float = val[i0]
 			var g: Vector3 = (c1 * (val[i1] - f0) + c2 * (val[i2] - f0)
 				+ c3 * (val[i3] - f0)) / det
 			var mag2: float = g.length_squared()
 			if mag2 < 0.0000001:
 				continue
-			best_room = room
-			best = at - g * ((f0 + g.dot(v) - SOLID_AT) / mag2)
-			found = true
-	# Далеко за своим тетраэдром или далеко от точки — значит, попали не в тот
-	# срез, а в чужой по соседству. Такому месту верить нельзя.
-	if not found or best_room < -0.35 or best.distance_to(at) > _spacing * 0.6:
-		return {}
-	var hit_cell: int = cell_at(best)
-	if hit_cell < 0 or not in_play(hit_cell):
-		return {}
-	return {"pos": best, "cell": hit_cell}
+			vectors.append(p0)
+			vectors.append(c1)
+			vectors.append(c2)
+			vectors.append(c3)
+			vectors.append(g)
+			values.append(det)
+			values.append(f0)
+			values.append(mag2)
+	patch.nodes = near27
+	patch.samples = samples
+	patch.values = values
+	patch.vectors = vectors
+	if not calm:
+		_facet_cache[slot] = patch
+	return patch
 
 
 # НА СКОЛЬКО ТОЧКА ОТОРВАЛАСЬ ОТ ВИДИМОЙ ЗЕМЛИ, в метрах. Меньше нуля — земли
