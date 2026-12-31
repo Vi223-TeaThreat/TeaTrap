@@ -2,8 +2,8 @@ shader_type canvas_item;
 render_mode unshaded;
 
 uniform sampler2D scene : hint_screen_texture, repeat_disable, filter_linear_mipmap;
-instance uniform vec2 panel_size = vec2(64.0, 24.0);
-instance uniform float ui_scale = 1.0;
+uniform vec2 panel_size = vec2(64.0, 24.0);
+uniform float ui_scale = 1.0;
 
 void fragment() {
 	vec2 p = (UV - 0.5) * panel_size;

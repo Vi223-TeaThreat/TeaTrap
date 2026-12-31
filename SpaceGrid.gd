@@ -2566,9 +2566,14 @@ func _look_build() -> void:
 		_look_images.append(Image.create_from_data(_look_dims.x, _look_dims.y, false,
 			Image.FORMAT_RGBA8, _look_bytes.slice(z * plane, (z + 1) * plane)))
 	_look_tex = ImageTexture3D.new()
-	_look_tex.create(Image.FORMAT_RGBA8, _look_dims.x, _look_dims.y, _look_dims.z,
+	var result := _look_tex.create(Image.FORMAT_RGBA8, _look_dims.x, _look_dims.y, _look_dims.z,
 		false, _look_images)
 	_look_dirty.clear()
+	if result != OK:
+		_look_tex = null
+		_look_images.clear()
+		_look_bytes.clear()
+		push_warning("Не удалось создать объёмную картинку земли (%s), облик взят с поверхности" % error_string(result))
 
 
 # Дописать в картинку породу и впадину у этих семян.

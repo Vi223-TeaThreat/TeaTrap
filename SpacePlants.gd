@@ -717,7 +717,7 @@ func setup(main_ref: Node3D) -> void:
 	# перекрывающихся пучков начинают мигать друг сквозь друга.
 	_blade_mat = ShaderMaterial.new()
 	_blade_mat.shader = load("res://Blades.gdshader")
-	var sheet: Texture2D = _blade_texture()
+	var sheet := _blade_image()
 	_blade_mat.set_shader_parameter("poppy_bud_tone", _measure_petal_tone(sheet))
 	_measure_bark_tone(sheet)
 	_blade_mat.set_shader_parameter("blades", _palette_sheet(sheet))
@@ -766,13 +766,8 @@ func setup(main_ref: Node3D) -> void:
 # а сторож считал дыры ВНУТРИ прямоугольника — там, где их нет по построению:
 # дыра в клетке его только сужала. Проверено 14.09.2026: пять проколотых точек
 # прежний сторож доложил как «дыр 0».
-func _scan_solid(sheet: Texture2D) -> void:
+func _scan_solid(img: Image) -> void:
 	_solid_holes = 0
-	var img: Image = sheet.get_image() if sheet != null else null
-	if img == null:
-		return
-	if img.is_compressed():
-		img.decompress()
 	@warning_ignore("integer_division")
 	var cw: int = maxi(1, img.get_width() / COLS)
 	@warning_ignore("integer_division")
@@ -915,14 +910,7 @@ const COLS: int = SHRUB_LEAF_COL + SHRUB_LEAF_KINDS
 # только он будет нарисован, лист станет шире, и дорисовка сама отключится.
 const ART_PATH := "res://art/moss.png"
 
-func _measure_petal_tone(sheet: Texture2D) -> Vector3:
-	var img: Image = sheet.get_image()
-	if img == null:
-		return Vector3.ONE
-	if img.is_compressed():
-		img.decompress()
-	if img.get_format() != Image.FORMAT_RGBA8:
-		img.convert(Image.FORMAT_RGBA8)
+func _measure_petal_tone(img: Image) -> Vector3:
 	var sum := Vector3.ZERO
 	var seen := 0
 	var ox: int = POPPY_PETAL_COL * TILE
@@ -944,14 +932,7 @@ func _measure_petal_tone(sheet: Texture2D) -> Vector3:
 # долю (`_toned`). Считается по готовому листу, как и доля лепестка.
 var _bark_lin: float = 1.0
 
-func _measure_bark_tone(sheet: Texture2D) -> void:
-	var img: Image = sheet.get_image()
-	if img == null:
-		return
-	if img.is_compressed():
-		img.decompress()
-	if img.get_format() != Image.FORMAT_RGBA8:
-		img.convert(Image.FORMAT_RGBA8)
+func _measure_bark_tone(img: Image) -> void:
 	var sum := 0.0
 	var seen := 0
 	@warning_ignore("integer_division")
@@ -977,13 +958,15 @@ func _toned_srgb(c: Color) -> Color:
 
 
 func _blade_texture() -> Texture2D:
+	return ImageTexture.create_from_image(_blade_image())
+
+
+func _blade_image() -> Image:
 	if ResourceLoader.exists(ART_PATH):
-		var drawn = load(ART_PATH)
-		if drawn is Texture2D:
+		var drawn := load(ART_PATH) as Image
+		if drawn != null and not drawn.is_empty():
 			var want := Vector2i(TILE * COLS, TILE * STAGES)
-			var got: Vector2i = Vector2i(drawn.get_size())
-			if got == want:
-				return drawn
+			var got := drawn.get_size()
 			# ЛЮБАЯ НЕДОСТАЮЩАЯ ШИРИНА ГОДИТСЯ. Столбцы прибавлялись по одному, по
 			# мере надобности: сперва тело, потом кора. Заставлять переделывать
 			# готовый рисунок при каждой такой прибавке неправильно — дорисовываем
@@ -991,21 +974,24 @@ func _blade_texture() -> Texture2D:
 			@warning_ignore("integer_division")
 			var have: int = got.x / TILE
 			if got.y == TILE * STAGES and got.x % TILE == 0 \
-					and have >= KINDS and have < COLS:
-				return _widen_sheet(drawn, have)
+					and have >= KINDS and have <= COLS:
+				if drawn.get_used_rect().has_area():
+					var img: Image = drawn.duplicate()
+					if img.get_format() != Image.FORMAT_RGBA8:
+						img.convert(Image.FORMAT_RGBA8)
+					img.fix_alpha_edges()
+					return img if have == COLS else _widen_sheet(img, have)
+				push_warning("Не прочитан рисунок растений из art/moss.png, включён запасной лист")
+				return _make_blade_image()
 			push_warning("art/moss.png ожидается %d×%d (или от %d столбцов), а он %s"
 				% [want.x, want.y, KINDS, str(got)])
-			return drawn
-	return _make_blade_texture()
+			return _make_blade_image()
+	push_warning("Не найден рисунок растений art/moss.png, включён запасной лист")
+	return _make_blade_image()
 
 
-func _palette_sheet(sheet: Texture2D) -> Texture2D:
-	var img: Image = sheet.get_image()
-	if img == null or img.get_width() != COLS * TILE:
-		return sheet
-	if img.is_compressed():
-		img.decompress()
-	img.convert(Image.FORMAT_RGBA8)
+func _palette_sheet(sheet: Image) -> Texture2D:
+	var img: Image = sheet.duplicate()
 	for band in [
 		[0, KINDS + 1, Color(0.32, 0.43, 0.35), Color(0.73, 0.73, 0.54), 0.48],
 		[LEAF_COL, LEAF_KINDS, Color(0.20, 0.35, 0.33), Color(0.60, 0.68, 0.52), 0.52],
@@ -1063,12 +1049,7 @@ func _make_sedum_skin() -> ImageTexture:
 
 # Пририсовываем к нарисованному листу столбец тела. Саму работу пользователя не
 # трогаем — она переносится точка в точку.
-func _widen_sheet(drawn: Texture2D, have: int) -> ImageTexture:
-	var src: Image = drawn.get_image()
-	if src.is_compressed():
-		src.decompress()
-	if src.get_format() != Image.FORMAT_RGBA8:
-		src.convert(Image.FORMAT_RGBA8)
+func _widen_sheet(src: Image, have: int) -> Image:
 	var img := Image.create(TILE * COLS, TILE * STAGES, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	img.blit_rect(src, Rect2i(0, 0, src.get_width(), src.get_height()), Vector2i.ZERO)
@@ -1120,7 +1101,7 @@ func _widen_sheet(drawn: Texture2D, have: int) -> ImageTexture:
 			_paint_poppy_petal_cell(img, (POPPY_PETAL_COL + k) * TILE,
 				s * TILE, s, k, rng)
 	_paint_shrub_leaves(img, have)
-	return ImageTexture.create_from_image(img)
+	return img
 
 
 func _paint_shrub_leaves(img: Image, have: int) -> void:
@@ -1696,12 +1677,7 @@ func _paint_lia_fuzz_cell(img: Image, ox: int, oy: int, s: int,
 const BUMP_STEEP: float = 0.9               # уклон самой крутой десятой, тангенсом
 const BUMP_FLAT: float = 0.0005             # ниже этого считаем рисунок ровным
 
-func _make_bumps(sheet: Texture2D) -> ImageTexture:
-	var src: Image = sheet.get_image()
-	if src.is_compressed():
-		src.decompress()
-	if src.get_format() != Image.FORMAT_RGBA8:
-		src.convert(Image.FORMAT_RGBA8)
+func _make_bumps(src: Image) -> ImageTexture:
 	var out := Image.create(src.get_width(), src.get_height(), false,
 		Image.FORMAT_RGB8)
 	# Наклон нужен сплошным столбцам, просвет — тонким частям.
@@ -5540,6 +5516,10 @@ func _paint_poppy_petal_cell(img: Image, ox: int, oy: int, s: int, kind: int,
 
 
 func _make_blade_texture() -> ImageTexture:
+	return ImageTexture.create_from_image(_make_blade_image())
+
+
+func _make_blade_image() -> Image:
 	var img := Image.create(TILE * COLS, TILE * STAGES, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	var rng := RandomNumberGenerator.new()
@@ -5620,7 +5600,7 @@ func _make_blade_texture() -> ImageTexture:
 						continue
 					img.set_pixel(ox + x, oy + y2,
 						Color(lit.r, lit.g, lit.b, 1.0))
-	return ImageTexture.create_from_image(img)
+	return img
 
 
 func _process(delta: float) -> void:
@@ -5633,6 +5613,10 @@ func _process(delta: float) -> void:
 	if _blade_mat != null:
 		_blade_mat.set_shader_parameter("grow_now", _grow_clock)
 		_blade_mat.set_shader_parameter("world_now", _world_clock)
+		for pid in _coral_plans:
+			var entry: Dictionary = _coral_plans[pid]
+			if entry.has("flower_material"):
+				_sync_coral_material(entry["flower_material"], _coral_flash_count)
 	if not patches.is_empty():
 		# ДВОЕ ЧАСОВ, И ОНИ РАЗНЫЕ.
 		#
@@ -14631,6 +14615,10 @@ func _coral_flower_progress(pid: int, plant: Dictionary) -> void:
 		lamp.light_energy = 0.0 if is_dead(plant) else 0.005 * opened
 	var opening: float = plant.get("coral_bloom", 0.0)
 	var flowers: Array = entry.get("flowers", [])
+	if entry.has("flower_material"):
+		var material: ShaderMaterial = entry["flower_material"]
+		material.set_shader_parameter("coral_opening", opening)
+		material.set_shader_parameter("coral_age", float(plant.get("coral_after", 0.0)) / CORAL_AFTER)
 	for kind in range(flowers.size()):
 		var node: MultiMeshInstance3D = flowers[kind]
 		match kind:
@@ -14640,8 +14628,6 @@ func _coral_flower_progress(pid: int, plant: Dictionary) -> void:
 				node.visible = opening > 0.08 and opening < 0.67
 			_:
 				node.visible = opening > 0.12
-		node.set_instance_shader_parameter("coral_opening", opening)
-		node.set_instance_shader_parameter("coral_age", float(plant.get("coral_after", 0.0)) / CORAL_AFTER)
 
 
 func _coral_sync_flowers(pid: int, entry: Dictionary, p: Dictionary, grown: PackedFloat32Array) -> void:
@@ -14681,16 +14667,19 @@ func _coral_sync_flowers(pid: int, entry: Dictionary, p: Dictionary, grown: Pack
 		return
 	if not entry.has("flowers"):
 		_coral_templates()
+		var material := _blade_mat.duplicate() as ShaderMaterial
+		material.set_shader_parameter("coral_plant", float(pid))
+		entry["flower_material"] = material
 		var nodes: Array[MultiMeshInstance3D] = []
 		for kind in range(groups.size()):
 			var batch := MultiMesh.new()
 			batch.transform_format = MultiMesh.TRANSFORM_3D
+			batch.use_colors = RenderingServer.get_current_rendering_method() == "gl_compatibility"
 			batch.use_custom_data = true
 			batch.mesh = _coral_flower_meshes[kind]
 			var node := MultiMeshInstance3D.new()
 			node.multimesh = batch
-			node.set_instance_shader_parameter("coral_module", float(mini(kind + 1, 3)))
-			node.set_instance_shader_parameter("coral_plant", float(pid))
+			node.material_override = material
 			add_child(node)
 			nodes.append(node)
 		entry["flowers"] = nodes
@@ -14699,10 +14688,14 @@ func _coral_sync_flowers(pid: int, entry: Dictionary, p: Dictionary, grown: Pack
 		var batch: MultiMesh = node.multimesh
 		var group: Array = groups[kind]
 		batch.instance_count = group.size()
+		var with_colors := batch.use_colors
+		var module := float(mini(kind + 1, 3))
 		for i in range(group.size()):
 			batch.set_instance_transform(i, group[i][0])
-			batch.set_instance_custom_data(i, Color(group[i][1], 0.0, 0.0, 0.0))
-		node.set_instance_shader_parameter("coral_status", Vector4(status.r, status.g, status.b, status.a))
+			if with_colors:
+				batch.set_instance_color(i, Color.WHITE)
+			batch.set_instance_custom_data(i, Color(group[i][1], module, 0.0, 0.0))
+	entry["flower_material"].set_shader_parameter("coral_status", Vector4(status.r, status.g, status.b, status.a))
 	_coral_flower_progress(pid, p)
 
 
@@ -14778,11 +14771,16 @@ func _coral_unfold(delta: float) -> void:
 			_blade_mat.set_shader_parameter("coral_flashes", _coral_flashes)
 		_blade_mat.set_shader_parameter("coral_flash_count", flashes)
 	if _coral_mat != null and not _coral_plans.is_empty():
-		for key in ["grow_now", "world_now", "wet", "thin_sky", "thin_sky_tint", "shade_tint", "glow", "coral_flash_count"]:
-			_coral_mat.set_shader_parameter(key, _blade_mat.get_shader_parameter(key))
-		if flashes > 0:
-			_coral_mat.set_shader_parameter("coral_flashes", _coral_flashes)
+		_sync_coral_material(_coral_mat, flashes)
 	_coral_flash_count = flashes
+
+
+func _sync_coral_material(material: ShaderMaterial, flashes: int) -> void:
+	for key in ["grow_now", "world_now", "grow_settle", "wet", "thin_sky", "thin_sky_tint", "shade_tint", "glow"]:
+		material.set_shader_parameter(key, _blade_mat.get_shader_parameter(key))
+	material.set_shader_parameter("coral_flash_count", flashes)
+	if flashes > 0:
+		material.set_shader_parameter("coral_flashes", _coral_flashes)
 
 
 const CORAL_FLOWER_SCALE := 0.342

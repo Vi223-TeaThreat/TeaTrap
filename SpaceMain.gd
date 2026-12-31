@@ -459,7 +459,7 @@ func _ready() -> void:
 		if not "--stay" in args:
 			get_tree().quit()
 	elif "--uicheck" in args:
-		await _ui_check("--touch" in args)
+		await _ui_check("--touch" in args, "--retina" in args)
 		get_tree().quit()
 	elif "--zoomcheck" in args:
 		await _fill_world()
@@ -1252,12 +1252,12 @@ func _build_world() -> void:
 		_touch_chunks(i, false)
 	# ПОРОДА И ВПАДИНА ДЛЯ ШЕЙДЕРА — объёмной картинкой (см. «ПОЛЕ ОБЛИКА» в
 	# `SpaceGrid.gd`): у каждого мира своя, и материал смотрит на неё с постройки.
-	if rock_mat != null and grid.look_texture() != null:
+	if rock_mat != null:
 		rock_mat.set_shader_parameter("look_field", grid.look_texture())
 		rock_mat.set_shader_parameter("look_min", grid.look_min())
 		rock_mat.set_shader_parameter("look_size", grid.look_dims())
 		rock_mat.set_shader_parameter("look_step", CELL_SPACING)
-		rock_mat.set_shader_parameter("look_on", 1.0)
+		rock_mat.set_shader_parameter("look_on", 1.0 if grid.look_texture() != null else 0.0)
 	print("Объёмная сетка: семян — ", grid.seeds.size(), ", породы — ", solid.size(),
 		", кусков — ", chunk_list.size())
 	var parts := ""
@@ -2187,6 +2187,7 @@ const TOUCH_UI_SIZE: float = 2.0 / 3.0
 
 
 var _ui_check_touch: bool = false
+var _ui_check_web: bool = false
 var _ui_check_density: float = 2.0
 var _mobile_preview: bool = false
 
@@ -2243,6 +2244,8 @@ const MENU_SHARE: float = 1.0 / 7.0
 const MENU_SHARE_DENSE: float = 1.0 / 21.0
 
 func _screen_density() -> float:
+	if _ui_check_web:
+		return _ui_check_density
 	if _mobile_preview:
 		return 3.0
 	var density: float = DisplayServer.screen_get_scale()
@@ -2257,6 +2260,15 @@ func _menu_share() -> float:
 		return MENU_SHARE
 	return MENU_SHARE_DENSE if _screen_density() >= 1.5 else MENU_SHARE
 
+
+func _menu_scale_floor() -> float:
+	if _touch_ui() or not (_ui_check_web or OS.has_feature("web")):
+		return 1.0
+	var view := get_viewport().get_visible_rect().size
+	var density := _screen_density() * view.x / maxi(get_window().size.x, 1)
+	return clampf(density, 1.0, maxf(1.0, minf(view.x / 900.0, view.y / 600.0)))
+
+
 var _resize_wait: bool = false
 var toolbar_layer: CanvasLayer
 var toolbar_panel: PanelContainer
@@ -2266,7 +2278,7 @@ var time_panel: PanelContainer
 # ОКНО ПЕРЕКРОИЛИ — ЖДЁМ, ПОКА ПЕРЕСТАНУТ ТЯНУТЬ. Пересобирать панель на каждом
 # кадре растягивания незачем: считаем от последнего изменения размера.
 func _on_window_resized() -> void:
-	if _resize_wait:
+	if _resize_wait or (quality != null and quality.switching_resolution):
 		return
 	_resize_wait = true
 	get_tree().create_timer(0.4).timeout.connect(_refit_ui)
@@ -2278,6 +2290,20 @@ func _refit_ui() -> void:
 	_resize_wait = false
 	ui_scale = _screen_ui_scale()
 	_fit_menu()
+
+
+func _rescale_web_ui(factor: float) -> void:
+	if toolbar_panel == null or _menu_probe or _resize_wait:
+		return
+	var groups := group_open.duplicate()
+	var branches := branch_open.duplicate()
+	ui_scale = maxf(_menu_scale_floor(), ui_scale * factor)
+	_setup_hint()
+	_clear_toolbar()
+	_setup_toolbar()
+	group_open.merge(groups, true)
+	branch_open.merge(branches, true)
+	_refresh_toolbar()
 
 
 var _menu_probe: bool = false
@@ -2299,10 +2325,11 @@ func _fit_menu() -> void:
 	_menu_probe = true
 	_clear_toolbar()
 	_setup_toolbar()
+	var minimum := _menu_scale_floor()
 	# Ужимаем шагами: множитель целый, и одного пересчёта хватает почти всегда,
 	# но запас на случай, если доля окажется совсем тесной.
 	for _step in range(4):
-		if ui_scale <= 1:
+		if ui_scale <= minimum:
 			break
 		# Контейнеры считают свой размер не сразу — ждём, пока вёрстка осядет.
 		# Остров могли сменить, пока ждали (`_frame_alive`), — тогда меню некому.
@@ -2322,7 +2349,7 @@ func _fit_menu() -> void:
 		# Площадь растёт как квадрат множителя, поэтому нужную долю берём
 		# корнем. Округляем ВНИЗ: лучше чуть мельче доли, чем чуть крупнее.
 		var want := floorf(ui_scale * sqrt(budget / taken))
-		ui_scale = clampf(want, 1.0, ui_scale - 1.0)
+		ui_scale = maxf(minimum, minf(want, ui_scale - 1.0))
 		_clear_toolbar()
 		_setup_toolbar()
 	_menu_probe = false
@@ -2466,9 +2493,6 @@ func _list_button(size: int = -1, chip: bool = false, chip_padding_x: int = 6) -
 	return b
 
 
-var _glass_material: ShaderMaterial
-
-
 func _style_chip(button: Button, padding_x: int = 6) -> void:
 	button.flat = false
 	for state in ["normal", "hover", "pressed", "disabled"]:
@@ -2487,20 +2511,19 @@ func _style_chip(button: Button, padding_x: int = 6) -> void:
 
 
 func _glass_panel(panel: PanelContainer) -> void:
-	if _glass_material == null:
-		_glass_material = ShaderMaterial.new()
-		_glass_material.shader = preload("res://GlassPanel.gdshader")
+	var material := ShaderMaterial.new()
+	material.shader = preload("res://GlassPanel.gdshader")
 	var backing := Node2D.new()
 	backing.show_behind_parent = true
 	panel.add_child(backing)
 	var glass := ColorRect.new()
 	glass.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	glass.material = _glass_material
+	glass.material = material
 	backing.add_child(glass)
 	var fit := func():
 		glass.size = panel.size
-		glass.set_instance_shader_parameter("panel_size", panel.size)
-		glass.set_instance_shader_parameter("ui_scale", float(ui_scale))
+		material.set_shader_parameter("panel_size", panel.size)
+		material.set_shader_parameter("ui_scale", ui_scale)
 	panel.resized.connect(fit)
 	fit.call()
 
@@ -3474,9 +3497,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
 			target_zoom = clampf(target_zoom * 1.1, ZOOM_NEAR, ZOOM_FAR)
 	elif event is InputEventMouseMotion:
+		var motion: Vector2 = event.screen_relative if OS.has_feature("web") and not _touch_ui() else event.relative
 		if orbiting:
-			target_yaw -= event.relative.x * ORBIT_SENS
-			target_pitch = clampf(target_pitch - event.relative.y * ORBIT_SENS,
+			target_yaw -= motion.x * ORBIT_SENS
+			target_pitch = clampf(target_pitch - motion.y * ORBIT_SENS,
 				PITCH_LOW, PITCH_HIGH)
 		elif panning and _middle_dragged:
 			# СО SHIFT СРЕДНЯЯ КНОПКА ВОДИТ ВВЕРХ И ВНИЗ, а не вперёд и вбок.
@@ -3484,13 +3508,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			# камеру», только по третьей оси.
 			if event.shift_pressed:
 				target_pivot.y = clampf(
-					target_pivot.y - event.relative.y * cur_zoom * MOUSE_PAN,
+					target_pivot.y - motion.y * cur_zoom * MOUSE_PAN,
 					LIFT_LOW, LIFT_HIGH)
 			else:
 				var flat := _camera_flat_axes()
 				var pan_k := cur_zoom * MOUSE_PAN
-				target_pivot += (-flat.right * event.relative.x
-					+ flat.forward * event.relative.y) * pan_k
+				target_pivot += (-flat.right * motion.x
+					+ flat.forward * motion.y) * pan_k
 	elif event is InputEventScreenTouch or event is InputEventScreenDrag:
 		_touch_input(event)
 	elif event is InputEventKey and event.pressed:
@@ -7798,15 +7822,24 @@ func _ui_check_roll(roll: RollButton, active: Callable) -> int:
 	return passed
 
 
-func _ui_check(touch: bool) -> void:
+func _ui_check(touch: bool, retina: bool) -> void:
 	_ui_check_touch = touch
+	_ui_check_web = retina and not touch
 	get_viewport().size_changed.disconnect(_on_window_resized)
 	var sizes := [Vector2i(1280, 720), Vector2i(1920, 1080), Vector2i(2560, 1600),
 		Vector2i(360, 640), Vector2i(720, 1280), Vector2i(1179, 1989)] if touch else [Vector2i(1152, 648), Vector2i(1366, 768),
 		Vector2i(1920, 1080), Vector2i(900, 600), Vector2i(2560, 1440)]
+	var densities := [1.0, 1.25, 1.5, 2.0, 2.0, 2.0, 2.0, 2.5, 3.0]
+	if _ui_check_web:
+		sizes = [Vector2i(1512, 860), Vector2i(1800, 1000), Vector2i(2160, 1200),
+			Vector2i(1800, 1200), Vector2i(2560, 1440), Vector2i(3024, 1720),
+			Vector2i(3456, 1994), Vector2i(3200, 1800), Vector2i(3840, 2160)]
 	print("Проверка ввода: ", "сенсорный экран" if touch else "мышь")
-	for size in sizes:
+	for index in range(sizes.size()):
+		var size: Vector2i = sizes[index]
 		_ui_check_density = 3.0 if size.x == 1179 else (1.0 if size.x == 360 else 2.0)
+		if _ui_check_web:
+			_ui_check_density = densities[index]
 		get_window().size = size
 		await get_tree().process_frame
 		var view: Vector2 = get_viewport().get_visible_rect().size
@@ -8038,7 +8071,7 @@ func _ui_check(touch: bool) -> void:
 						or reopened_size != expanded_size:
 					push_error("Меню не вернулось к размеру своего содержимого")
 			var names: Array = rects.keys()
-			if _portrait_touch_ui():
+			if _portrait_touch_ui() or _ui_check_web:
 				for key in ["инструменты", "время"]:
 					if not Rect2(Vector2.ZERO, view).encloses(rects[key]):
 						push_error("За границей экрана: %s" % key)
@@ -8050,15 +8083,79 @@ func _ui_check(touch: bool) -> void:
 						crossed.append("%s: %s и %s" % [mode, names[i], names[j]])
 		if _portrait_touch_ui() and not crossed.is_empty():
 			push_error("Панели перекрылись на узком экране")
+		if _ui_check_web:
+			print("В браузере при плотности ", _ui_check_density, " мелкий шрифт ",
+				ui_px(UI_FONT_SMALL), " пкс, в точках страницы ", ui_px(UI_FONT_SMALL) / _ui_check_density)
+			if ui_px(UI_FONT_SMALL) < roundi(UI_FONT_SMALL * _ui_check_density) \
+					or scales[0] != scales[1] or scales[0] != scales[2] \
+					or not crossed.is_empty() or shifted != 0:
+				push_error("Нарушена раскладка меню в браузере")
 		print("Меню при окне ", int(view.x), "×", int(view.y), ": масштаб — свободный ",
 			scales[0], ", сюжетный ", scales[1], ", со свёрнутым списком ", scales[2],
 			"; сдвигов при открытии и закрытии ", shifted, "; наложений ", crossed.size(),
 			(" — " + ", ".join(crossed)) if not crossed.is_empty() else "")
+	if _ui_check_web:
+		await _ui_check_web_quality()
 	if not touch:
 		await _ui_check_photo()
 	story.use_level("")
 	menu_open["tools"] = true
 	menu_open["story"] = false
+
+
+func _ui_check_web_quality() -> void:
+	var passed := 0
+	var samples := [
+		[0, 16667, 720, true, false],
+		[0, 32000, 340, true, true],
+		[1, 32000, 340, true, false],
+		[1, 50000, 220, true, true],
+		[1, 600000, 45, true, true],
+		[0, 60000, 220, false, false],
+		[0, 3000000, 20, true, false],
+	]
+	for test in samples:
+		var probe := QualityScript.new()
+		probe.level = test[0]
+		var dropped := false
+		for i in range(test[2]):
+			if probe._web_slow(1000000 + i * test[1], test[3]):
+				dropped = true
+				break
+		passed += int(dropped == test[4])
+		probe.free()
+	print("Самовыбор по времени кадра в браузере — ", passed, " из ", samples.size())
+	if passed != samples.size():
+		push_error("Нарушен самовыбор качества по времени кадра в браузере")
+	var window := get_window()
+	window.size = Vector2i(3024, 1720)
+	_ui_check_density = 2.0
+	quality._web_desktop = true
+	quality.try_level(0)
+	story.use_level("meet")
+	menu_open["tools"] = true
+	ui_scale = _screen_ui_scale()
+	await _fit_menu()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var high := window.msaa_3d
+	_ui_check_press(quality_roll.previous)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var view := window.get_visible_rect().size
+	var low_ok: bool = quality.level == 2 and view == Vector2(1512, 860) and ui_px(UI_FONT_SMALL) == 11
+	var target: Vector2 = quality_roll.next.get_global_rect().get_center() * Vector2(window.size) / view
+	_ui_check_mouse(MOUSE_BUTTON_LEFT, target, true)
+	_ui_check_mouse(MOUSE_BUTTON_LEFT, target, false)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var back_ok: bool = quality.level == 0 and window.get_visible_rect().size == Vector2(window.size) \
+		and window.msaa_3d == high and ui_px(UI_FONT_SMALL) == 22
+	print("Качество в браузере — уменьшение ", low_ok, ", возврат щелчком ", back_ok)
+	if not (low_ok and back_ok):
+		push_error("При смене качества потерян размер окна, шрифт или нажатие мышью")
+	quality.try_level(0)
+	quality._web_desktop = false
 
 
 func _ui_check_photo() -> void:
@@ -9023,11 +9120,7 @@ func _poppy_check() -> void:
 	#
 	# Поэтому меряем не дощечку, а САМУ КАРТИНКУ: с какой доли длины лист
 	# набирает половину своей ширины, и попадает ли туда конец черешка.
-	var sheet_img: Image = plants._blade_texture().get_image()
-	if sheet_img.is_compressed():
-		sheet_img.decompress()
-	if sheet_img.get_format() != Image.FORMAT_RGBA8:
-		sheet_img.convert(Image.FORMAT_RGBA8)
+	var sheet_img: Image = plants._blade_image()
 	var t_px: int = plants.TILE
 	var col_x: int = plants.POPPY_LEAF_COL * t_px
 	var row_y: int = (plants.STAGES - 1) * t_px

@@ -46,11 +46,10 @@ uniform sampler2D bumps : filter_nearest, repeat_disable;
 uniform sampler2D sedum_skin : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D coral_skin : filter_linear_mipmap, repeat_enable;
 uniform sampler2D coral_bud_skin : filter_linear_mipmap, repeat_enable;
-instance uniform float coral_module = 0.0;
-instance uniform float coral_opening = 0.0;
-instance uniform float coral_age = 0.0;
-instance uniform vec4 coral_status = vec4(0.0);
-instance uniform float coral_plant = 0.0;
+uniform float coral_opening = 0.0;
+uniform float coral_age = 0.0;
+uniform vec4 coral_status = vec4(0.0);
+uniform float coral_plant = -1.0;
 uniform int coral_flash_count = 0;
 uniform vec2 coral_flashes[64];
 uniform float bump : hint_range(0.0, 2.0) = 1.0;
@@ -133,6 +132,7 @@ varying flat float v_coral_age;
 varying flat vec2 v_coral_glow;
 
 void vertex() {
+	float coral_module = coral_plant >= 0.0 ? INSTANCE_CUSTOM.g : 0.0;
 	v_poppy_bud = UV2.x >= 0.0 && UV2.y == -0.25 ? 1 : 0;
 	v_coral_surface = 0;
 	if (UV2.x >= 0.0) {
@@ -327,7 +327,7 @@ void fragment() {
 		discard;
 	}
 	vec3 paint = c.rgb * vertex_tint(COLOR.rgb);
-	if (coral_petal && coral_module > 0.0) {
+	if (coral_petal) {
 		paint *= mix(vec3(1.0), vec3(0.86, 0.94, 1.0), v_coral_age);
 	}
 	if (v_wax > 0.0) {

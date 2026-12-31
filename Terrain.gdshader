@@ -660,7 +660,7 @@ void fragment() {
 	// У выступов размах БОЛЬШЕ, чем у щелей, оттого и пороги у них дальше.
 	float hollow = blocky(smoothstep(0.08, 0.34, cav_r) * cavity_dark,
 		pixel_steps, sharp);
-	float ridge = blocky(smoothstep(-0.10, -0.55, cav_r) * cavity_dark,
+	float ridge = blocky(smoothstep(0.10, 0.55, -cav_r) * cavity_dark,
 		pixel_steps, sharp);
 	// НАСТОЯЩАЯ ТРЕЩИНА — ЭТО ЧЁРНАЯ ЧЕРТА, А НЕ ПРИТЕНЕНИЕ.
 	//
